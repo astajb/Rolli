@@ -59,7 +59,8 @@ test('Outlook export', () => {
   assert.equal(c.address_1, '9 Pine St');
   assert.equal(c.city, 'Lake Grove');
   assert.equal(c.country, '');
-  assert.equal(c.phone, '(631) 555-0121');
+  assert.equal(c.landline, '(631) 555-0121');
+  assert.equal(c.p1_title, 'Mr.');
   assert.equal(c.notes, 'He said "call after 6"');
   assert.deepEqual(c.tags, ['Friends']);
 });
@@ -70,7 +71,9 @@ test('Excel list: semicolons, BOM, blank lines, one Name column', () => {
   assert.equal(contacts[0].display_name, 'Kate & Tom Delaney');
   assert.equal(contacts[0].postal_code, '11741');
   assert.deepEqual(contacts[0].tags, ['Neighbors', 'Holiday cards']);
-  assert.equal(contacts[1].display_name, 'Nina; Joe Russo');
+  assert.equal(contacts[1].display_name, 'Nina & Joe Russo');
+  assert.equal(contacts[0].kind, 'couple');
+  assert.equal(contacts[0].envelope_name, 'Kate and Tom Delaney');
 });
 
 test('Excel list saved as Windows-1252 keeps accents', () => {
@@ -110,4 +113,45 @@ test('review: duplicates of existing contacts and of earlier rows, and nameless 
   assert.equal(rows[2].status, 'new');
   assert.equal(rows[3].status, 'duplicate'); assert.match(rows[3].reason, /Repeats row 3/);
   assert.equal(rows[4].status, 'skip');
+});
+
+test('names: titles, suffixes and the five ways to write a couple', () => {
+  const N = require('../public/names.js');
+  const lopez = { kind: 'couple', p1_title: 'Mr.', p1_first: 'Robert', p1_last: 'Lopez', p2_title: 'Mrs.', p2_first: 'Kathy', p2_last: 'Lopez' };
+  assert.equal(N.envelope({ ...lopez, couple_style: 'trad' }), 'Mr. and Mrs. Robert Lopez');
+  assert.equal(N.envelope({ ...lopez, couple_style: 'formal' }), 'Mr. Robert and Mrs. Kathy Lopez');
+  assert.equal(N.envelope({ ...lopez, couple_style: 'both' }), 'Mr. and Mrs. Robert and Kathy Lopez');
+  assert.equal(N.envelope({ ...lopez, couple_style: 'casual' }), 'Robert and Kathy Lopez');
+  assert.equal(N.envelope({ ...lopez, couple_style: 'family' }), 'The Lopez Family');
+  assert.equal(N.greeting({ ...lopez, couple_style: 'trad' }), 'Mr. and Mrs. Lopez');
+  // A suffix keeps each name whole; a doctor goes first; different last names are written out.
+  assert.equal(N.envelope({ ...lopez, p1_suffix: 'Jr.', couple_style: 'formal' }), 'Mr. Robert Lopez Jr. and Mrs. Kathy Lopez');
+  assert.equal(N.envelope({ ...lopez, couple_style: 'formal', p2_title: 'Dr.' }), 'Dr. Kathy and Mr. Robert Lopez');
+  assert.equal(N.envelope({ ...lopez, couple_style: 'trad', p2_title: 'Ms.', p2_last: 'Reyes' }), 'Mr. Robert Lopez and Ms. Kathy Reyes');
+  // Esq. replaces the title; Dr. and MD aren't doubled; Jr. needs no comma.
+  assert.equal(N.envelope({ p1_title: 'Mr.', p1_first: 'Joseph', p1_last: 'Asta', p1_suffix: 'Esq.' }), 'Joseph Asta, Esq.');
+  assert.equal(N.envelope({ p1_title: 'Dr.', p1_first: 'Ana', p1_last: 'Martinez', p1_suffix: 'MD' }), 'Dr. Ana Martinez');
+  assert.equal(N.envelope({ p1_title: 'Mr.', p1_first: 'Frank', p1_last: 'Aiello', p1_suffix: 'jr' }), 'Mr. Frank Aiello Jr.');
+  assert.equal(N.MARITAL.widowed.title, 'Mrs.');
+  assert.equal(N.MARITAL.divorced.title, 'Ms.');
+  assert.equal(N.MARITAL.never.title, 'Ms.');
+});
+
+test('Google phone labels: mobile, home landline and fax land in the right fields', () => {
+  const file = 'First Name,Last Name,Phone 1 - Label,Phone 1 - Value,Phone 2 - Label,Phone 2 - Value,Phone 3 - Label,Phone 3 - Value\n'
+    + 'Rob,Lopez,Home,(631) 555-1000,Home Fax,(631) 555-1001,Mobile,(631) 555-1002\n';
+  const [c] = parseFile(Buffer.from(file)).contacts;
+  assert.equal(c.landline, '(631) 555-1000');
+  assert.equal(c.fax, '(631) 555-1001');
+  assert.equal(c.phone, '(631) 555-1002');
+});
+
+test('spreadsheet with partner columns becomes a couple', () => {
+  const file = 'Title,First Name,Last Name,Suffix,Partner Title,Partner First Name,Envelope Style,Landline,Fax\n'
+    + 'Mr.,Robert,Lopez,Jr.,Mrs.,Kathy,Traditional,(631) 555-2000,(631) 555-2001\n';
+  const [c] = parseFile(Buffer.from(file)).contacts;
+  assert.equal(c.kind, 'couple');
+  assert.equal(c.envelope_name, 'Mr. and Mrs. Robert Lopez Jr.');
+  assert.equal(c.display_name, 'Robert & Kathy Lopez');
+  assert.equal(c.fax, '(631) 555-2001');
 });

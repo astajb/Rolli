@@ -2,7 +2,8 @@
 
 A dead-simple household rolodex. Keep everyone's mailing address in one place, then print a stack of envelopes or a mail-merge letter straight from your browser.
 
-- **Contacts** for people or whole households, with a separate envelope line ("The Delaney Family") and greeting ("Kate & Tom").
+- **Contacts** for one person, a couple, or a family or business, with title, first, middle and last name, and suffix for each person. Mobile, landline, fax and email.
+- **Proper envelope etiquette**: pick a marital status (married, widowed, divorced, never married) and Rolli suggests Mrs., Ms. or Miss. Couples can be written five ways: traditional ("Mr. and Mrs. Robert Lopez"), ultra formal ("Mr. Robert and Mrs. Kathy Lopez"), both first names, casual, or "The Lopez Family". Jr. and Esq. are placed correctly, and you can always write your own envelope line.
 - **Tags** like Family or Holiday cards, used as one-tap filters.
 - **Import** from Google Contacts, Outlook, iPhone/Mac (vCard), or any spreadsheet saved as CSV. A preview shows new rows and possible duplicates before anything is saved.
 - **Envelopes**: #10, A7, A2 and A9, with an optional return address. Prints one envelope per page through the browser's print dialog, so any printer works, and **Save as PDF** gives you a PDF.
@@ -68,7 +69,9 @@ Rolli reads the column names in the first row and matches them for you. It under
 
 | Field | Column names Rolli recognises |
 |---|---|
-| Name | Name, Display Name, Full Name, or First Name + Last Name |
+| Name | Name, Display Name, Full Name, or First Name + Last Name (+ Title, Middle Name, Suffix) |
+| Partner | Partner Title, Partner First Name, Partner Last Name, Partner Suffix (makes it a couple) |
+| Envelope style | Traditional, Ultra formal, Both first names, Casual, Whole family |
 | Envelope line | Envelope Name, Mailing Name, Addressee |
 | Greeting | Greeting, Salutation |
 | Street | Address, Street, Address 1 |
@@ -77,7 +80,8 @@ Rolli reads the column names in the first row and matches them for you. It under
 | State | State, Region, Province |
 | ZIP | ZIP, Zip Code, Postal Code |
 | Country | Country (blank means US) |
-| Phone, Email, Birthday, Notes | Phone / Mobile, Email, Birthday, Notes |
+| Phones | Mobile / Cell / Phone, Landline / Home Phone, Fax / Home Fax / Business Fax |
+| Email, Birthday, Notes, Marital Status | as named |
 | Tags | Tags, Labels, Categories, Groups (separate with commas) |
 
 Commas, semicolons or tabs between columns all work, as do Excel files saved as "CSV UTF-8" or plain "CSV".

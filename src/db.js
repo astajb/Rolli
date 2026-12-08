@@ -1,6 +1,7 @@
 const path = require('path');
 const fs = require('fs');
 const Database = require('better-sqlite3');
+const N = require('../public/names.js');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -86,17 +87,38 @@ for (const [col, def] of [['lat', 'REAL'], ['lng', 'REAL'], ['geo_status', "TEXT
   if (!contactCols.includes(col)) db.exec(`ALTER TABLE contacts ADD COLUMN ${col} ${def}`);
 }
 
+// v0.3.0: names in parts (title, first, middle, last, suffix) for one person or a couple,
+// how a couple is written, and landline + fax.
+const NAME_COLS = [
+  ['kind', "TEXT NOT NULL DEFAULT 'person'"], ['couple_style', "TEXT NOT NULL DEFAULT 'formal'"],
+  ['p1_title', "TEXT NOT NULL DEFAULT ''"], ['p1_first', "TEXT NOT NULL DEFAULT ''"], ['p1_middle', "TEXT NOT NULL DEFAULT ''"],
+  ['p1_last', "TEXT NOT NULL DEFAULT ''"], ['p1_suffix', "TEXT NOT NULL DEFAULT ''"], ['p1_marital', "TEXT NOT NULL DEFAULT ''"],
+  ['p2_title', "TEXT NOT NULL DEFAULT ''"], ['p2_first', "TEXT NOT NULL DEFAULT ''"], ['p2_middle', "TEXT NOT NULL DEFAULT ''"],
+  ['p2_last', "TEXT NOT NULL DEFAULT ''"], ['p2_suffix', "TEXT NOT NULL DEFAULT ''"],
+  ['envelope_custom', 'INTEGER NOT NULL DEFAULT 0'], ['greeting_custom', 'INTEGER NOT NULL DEFAULT 0'],
+  ['landline', "TEXT NOT NULL DEFAULT ''"], ['fax', "TEXT NOT NULL DEFAULT ''"],
+];
+const hadNames = db.prepare('PRAGMA table_info(contacts)').all().some((c) => c.name === 'kind');
+for (const [col, def] of NAME_COLS) {
+  if (!db.prepare('PRAGMA table_info(contacts)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE contacts ADD COLUMN ${col} ${def}`);
+}
+
 const now = () => new Date().toISOString();
 const ADDR = ['address_1', 'city', 'region', 'postal_code', 'country'];
 const addrKey = (c) => ADDR.map((f) => String(c[f] || '').trim().toLowerCase()).join('|');
 
+const PARTS = NAME_COLS.map(([c]) => c).filter((c) => !['envelope_custom', 'greeting_custom', 'landline', 'fax'].includes(c));
 const FIELDS = [
   'display_name', 'envelope_name', 'greeting', 'address_1', 'address_2', 'city', 'region',
-  'postal_code', 'country', 'phone', 'email', 'birthday', 'notes',
+  'postal_code', 'country', 'phone', 'landline', 'fax', 'email', 'birthday', 'notes',
+  ...PARTS, 'envelope_custom', 'greeting_custom',
 ];
+const KINDS = ['person', 'couple', 'family'];
 
 // "Frank & Marie Aiello" sorts under A; "The Delaney Family" under D.
 function sortName(c) {
+  const lastName = c.p1_last || c.p2_last;
+  if (lastName) return `${lastName} ${c.display_name}`.toLowerCase();
   const words = String(c.display_name || '')
     .replace(/\b(family|household|the)\b/gi, ' ')
     .replace(/[^\p{L}\p{N}'\- ]/gu, ' ')
@@ -105,16 +127,72 @@ function sortName(c) {
   return `${last} ${c.display_name}`.toLowerCase();
 }
 
-// Fill in what a person didn't type: the envelope line and the greeting.
+// Fill in what a person didn't type. The display name, envelope line and greeting are built from
+// the name parts, unless someone wrote their own envelope line or greeting.
 function withDefaults(c) {
   const out = {};
   for (const f of FIELDS) out[f] = String(c[f] ?? '').trim();
-  if (!out.envelope_name) out.envelope_name = out.display_name;
-  if (!out.greeting) {
-    const words = out.display_name.replace(/^the\s+/i, '').split(/\s+/);
-    out.greeting = words.length > 1 ? words.slice(0, -1).join(' ') : out.display_name;
+  const hasParts = ['p1_first', 'p1_last', 'p2_first', 'p2_last'].some((f) => out[f]);
+  if (!hasParts && out.display_name) {
+    const guess = N.split(out.display_name);
+    for (const [k, v] of Object.entries(guess)) out[k] = v || '';
   }
+  if (!KINDS.includes(out.kind)) out.kind = 'person';
+  if (!N.STYLES[out.couple_style]) out.couple_style = 'formal';
+  if (!N.MARITAL[out.p1_marital]) out.p1_marital = '';
+  for (const n of [1, 2]) {
+    out[`p${n}_title`] = N.cleanTitle(out[`p${n}_title`]);
+    out[`p${n}_suffix`] = N.cleanSuffix(out[`p${n}_suffix`]);
+  }
+  const typedDisplay = out.display_name;
+  out.display_name = out.kind === 'family' ? (typedDisplay || N.display(out)) : (N.display(out) || typedDisplay);
+  const autoEnv = N.envelope(out) || out.display_name;
+  const autoGreet = N.greeting(out) || out.display_name;
+  // An envelope line or greeting counts as "written by hand" when it was given and differs from Rolli's own.
+  const envCustom = c.envelope_custom === undefined || c.envelope_custom === ''
+    ? Boolean(out.envelope_name && out.envelope_name !== autoEnv)
+    : Boolean(Number(c.envelope_custom)) && Boolean(out.envelope_name);
+  const greetCustom = c.greeting_custom === undefined || c.greeting_custom === ''
+    ? Boolean(out.greeting && out.greeting !== autoGreet)
+    : Boolean(Number(c.greeting_custom)) && Boolean(out.greeting);
+  out.envelope_custom = envCustom ? 1 : 0;
+  out.greeting_custom = greetCustom ? 1 : 0;
+  if (!envCustom) out.envelope_name = autoEnv;
+  if (!greetCustom) out.greeting = autoGreet;
   return out;
+}
+
+// Contacts from before v0.3 had one name field: split it into parts, and keep their
+// envelope line and greeting exactly as they were.
+if (!hadNames) {
+  const rows = db.prepare('SELECT * FROM contacts').all();
+  const upd = db.prepare(`UPDATE contacts SET ${PARTS.map((f) => `${f} = @${f}`).join(', ')}, envelope_custom = @envelope_custom,
+    greeting_custom = @greeting_custom, envelope_name = @envelope_name, greeting = @greeting, sort_name = @sort_name WHERE id = @id`);
+  // What v0.1/v0.2 filled in on their own: the display name, and its words minus the last one.
+  const oldGreeting = (d) => {
+    const w = String(d || '').replace(/^the\s+/i, '').split(/\s+/);
+    return w.length > 1 ? w.slice(0, -1).join(' ') : String(d || '');
+  };
+  db.transaction(() => {
+    for (const r of rows) {
+      const parts = N.split(r.display_name);
+      const merged = { ...r, ...Object.fromEntries(PARTS.map((f) => [f, ''])), kind: 'person', couple_style: 'casual', ...parts };
+      // "Mr. Frank Aiello" on the envelope tells us his title.
+      const env = N.split(r.envelope_name);
+      if (merged.kind === 'person' && env.kind === 'person' && env.p1_title && env.p1_last === merged.p1_last) merged.p1_title = env.p1_title;
+      if (merged.kind === 'couple' && /^the .+ family$/i.test(r.envelope_name || '')) merged.couple_style = 'family';
+      const autoEnv = N.envelope(merged);
+      const autoGreet = N.greeting(merged);
+      const envCustom = Boolean(r.envelope_name && r.envelope_name !== autoEnv && r.envelope_name !== r.display_name);
+      const greetCustom = Boolean(r.greeting && r.greeting !== autoGreet && r.greeting !== oldGreeting(r.display_name));
+      upd.run({
+        ...Object.fromEntries(PARTS.map((f) => [f, merged[f] || ''])),
+        envelope_custom: envCustom ? 1 : 0, greeting_custom: greetCustom ? 1 : 0,
+        envelope_name: envCustom ? r.envelope_name : autoEnv, greeting: greetCustom ? r.greeting : autoGreet,
+        sort_name: sortName(merged), id: r.id,
+      });
+    }
+  })();
 }
 
 if (!db.prepare('SELECT 1 FROM templates LIMIT 1').get()) {
@@ -202,7 +280,7 @@ const q = {
     }
     for (const word of search.trim().split(/\s+/).filter(Boolean).slice(0, 6)) {
       const like = `%${word.replace(/[%_\\]/g, '\\$&')}%`;
-      where.push(`(${['display_name', 'envelope_name', 'address_1', 'address_2', 'city', 'region', 'postal_code', 'country', 'email', 'phone', 'notes']
+      where.push(`(${['display_name', 'envelope_name', 'address_1', 'city', 'postal_code', 'country', 'email', 'phone', 'landline', 'notes', 'p1_first']
         .map((f) => `c.${f} LIKE ? ESCAPE '\\'`).join(' OR ')}
         OR EXISTS (SELECT 1 FROM contact_tags ct JOIN tags t ON t.id = ct.tag_id WHERE ct.contact_id = c.id AND t.name LIKE ? ESCAPE '\\'))`);
       args.push(...Array(12).fill(like));
@@ -249,7 +327,8 @@ const q = {
     const cur = q.contact(id);
     if (!cur) return;
     const next = { ...cur };
-    for (const f of FIELDS) if (!String(cur[f] || '').trim() && data[f]) next[f] = data[f];
+    const SAFE = FIELDS.filter((f) => !PARTS.includes(f) && !['display_name', 'envelope_name', 'greeting', 'envelope_custom', 'greeting_custom'].includes(f));
+    for (const f of SAFE) if (!String(cur[f] || '').trim() && data[f]) next[f] = data[f];
     st.update.run({ ...withDefaults(next), id, sort_name: sortName(next), by, at: now() });
     if (addrKey(cur) !== addrKey(next)) st.resetGeo.run(id);
     setTags(id, [...new Set([...cur.tags, ...(tags || [])])]);
@@ -392,4 +471,4 @@ async function purge(includeUsers) {
   db.transaction(() => wipe(includeUsers))();
 }
 
-module.exports = { db, q, FIELDS, backupTo, restoreFrom, purge, DATA_DIR, withDefaults };
+module.exports = { db, q, FIELDS, PARTS, backupTo, restoreFrom, purge, DATA_DIR, withDefaults };

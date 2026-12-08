@@ -1,4 +1,5 @@
 *{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
 :root{--ink:#17181A;--mute:#5E5C56;--faint:#6F6C64;--line:#E3E1DA;--line2:#EEECE6;--soft:#EFEDE6;--ground:#F6F5F1;--field:#FBFAF7;--panel:#FFFFFF;--border2:#D6D3CA;--rust:#B3400B;--rustdk:#8A3008;--rusthover:#8A3008;--onrust:#FFFFFF;--tint:#FFF1E8;--tintline:#F2C9AE;--good:#1F5130;--goodbg:#E6F0E8;--red:#B42318;--badbg:#FDECEA;
   --paper:#FDFAF1;--paperline:#D9E4EE;--paperedge:#DCD2BB;--paperback:#EFE7D3;--paperback2:#E6DDC7;--papertab:#E3D7BA;--desk:#EDE8DC;--typed:#2A2620;--typedmute:#6B5F45;--redline:#E8A3A3;
   --serif:Fraunces,Georgia,"Times New Roman",serif;--typewriter:"Courier Prime","Courier New",monospace;color-scheme:light}
@@ -298,4 +299,48 @@ details{margin:10px 0}summary{cursor:pointer}
   .mapside{flex:none;border-right:0}
   .mapmain{height:70vh}
   .mapcard{left:12px;right:12px;width:auto;top:auto;bottom:12px}
+}
+
+/* contact form (v0.3) */
+.formgrid{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+.cform{flex:999 1 620px;min-width:0;display:flex;flex-direction:column;gap:16px}
+.cform .formcard{margin:0}
+.cform h2{font-size:16px;margin:0}
+.namerow{display:grid;grid-template-columns:110px minmax(0,1.2fr) minmax(0,.8fr) minmax(0,1.2fr) 100px;gap:10px;align-items:end}
+.namerow.two{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)}
+.seg{display:flex;gap:3px;padding:3px;border-radius:10px;background:var(--soft)}
+.seg label{position:relative;cursor:pointer}
+.seg input{position:absolute;opacity:0;width:1px;height:1px}
+.seg span{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border-radius:8px;font-size:13px;font-weight:500;color:var(--mute)}
+.seg input:checked+span{background:var(--panel);color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.1)}
+.seg input:focus-visible+span{outline:2px solid var(--rust)}
+.cform[data-kind=person] .only-couple,.cform[data-kind=person] .only-family,
+.cform[data-kind=couple] .only-person,.cform[data-kind=couple] .only-family,
+.cform[data-kind=family] .only-person,.cform[data-kind=family] .only-couple,.cform[data-kind=family] .not-family{display:none}
+.marital{display:grid;grid-template-columns:240px 1fr;gap:14px;align-items:end;padding:12px 14px;border-radius:12px;background:var(--field);border:1px solid var(--line2)}
+.tip{font-size:13px;line-height:1.45;color:var(--mute);padding-bottom:6px}
+.styles{border:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.styles legend{margin-bottom:8px}
+.stylepick{display:flex;flex-direction:column;gap:3px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer;position:relative}
+.stylepick input{position:absolute;opacity:0;width:1px;height:1px}
+.stylepick small{font-size:12px;font-weight:600;color:var(--mute)}
+.stylepick:has(input:checked){border-color:var(--rust);background:var(--tint)}
+.stylepick:has(input:focus-visible){outline:2px solid var(--rust);outline-offset:2px}
+.typedx{font-family:var(--typewriter);font-size:15px}
+.typedx.big{font-size:19px;display:block}
+.envprev{display:flex;flex-wrap:wrap;align-items:center;gap:16px;padding:14px 16px;border-radius:12px;background:var(--paper);border:1px dashed var(--paperedge);color:var(--typed)}
+.envprev .label{color:var(--typedmute);margin-bottom:2px}
+.span3{grid-column:span 3}
+.guide{flex:1 1 300px;max-width:400px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:12px;position:sticky;top:16px}
+.guide h2{font-size:21px;margin:0}
+.guidelist{border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.guidelist div{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:9px 14px;font-size:13px;border-top:1px solid var(--line2)}
+.guidelist div:first-child{border-top:0}
+.guidelist dt{font-weight:600}.gt{font-family:var(--typewriter);font-weight:700;color:var(--rust)}.gn{grid-column:1 / -1;font-size:12px;color:var(--mute)}
+.guidebox{display:flex;flex-direction:column;gap:5px;padding:12px 14px;border-radius:12px;background:var(--field);border:1px solid var(--line2);line-height:1.45}
+@media (max-width:860px){
+  .namerow{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .marital{grid-template-columns:1fr}
+  .styles{grid-template-columns:1fr}
+  .guide{max-width:none;position:static}
 }

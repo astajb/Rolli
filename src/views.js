@@ -210,8 +210,8 @@ function contactDetail(c, keep) {
       <div class="muted small">${last ? `Last printed ${esc(fmtMonth(last.printed_at))}` : 'Never printed'}</div>
     </div>
     <div class="card">
-      ${[['Phone', c.phone], ['Email', c.email], ['Birthday', c.birthday], ['Greeting', c.greeting]].map(([k, v]) => `
-        <div class="kv"><span class="label">${k}</span><span>${v ? (k === 'Email' ? `<a href="mailto:${esc(v)}">${esc(v)}</a>` : k === 'Phone' ? `<a href="tel:${esc(v.replace(/[^\d+]/g, ''))}">${esc(v)}</a>` : esc(v)) : '<span class="muted">—</span>'}</span></div>`).join('')}
+      ${[['Mobile', c.phone, 'tel'], ['Landline', c.landline, 'tel'], ['Fax', c.fax, ''], ['Email', c.email, 'mail'], ['Birthday', c.birthday, ''], ['Greeting', c.greeting ? `Dear ${c.greeting},` : '', '']].filter(([k, v]) => v || ['Mobile', 'Email'].includes(k)).map(([k, v, link]) => `
+        <div class="kv"><span class="label">${k}</span><span>${v ? (link === 'mail' ? `<a href="mailto:${esc(v)}">${esc(v)}</a>` : link === 'tel' ? `<a href="tel:${esc(v.replace(/[^\d+]/g, ''))}">${esc(v)}</a>` : esc(v)) : '<span class="muted">—</span>'}</span></div>`).join('')}
     </div>
     <div class="card">
       <span class="label">Notes</span>
@@ -225,49 +225,142 @@ function contactDetail(c, keep) {
 
 // --- add / edit ---------------------------------------------------------------------
 
+const N = require('../public/names.js');
+
+const GUIDE = [
+  ['Any man', 'Mr.', 'Married or not.'],
+  ['Married woman', 'Mrs.', 'Or Ms. if she prefers, or kept her own last name.'],
+  ['Widowed woman', 'Mrs.', 'Stays Mrs. "Mrs. John Smith" is the traditional form.'],
+  ['Divorced woman', 'Ms.', 'Or Mrs. with her own first name, if she kept Mrs.'],
+  ['Never-married woman', 'Ms.', 'Miss for girls and young women.'],
+  ['Woman, not sure', 'Ms.', 'Always correct, assumes nothing.'],
+  ['Boy under 13', 'Master', 'Then Mr. Girls are Miss.'],
+  ['Doctor, clergy, judge', 'Dr. · Rev. · Hon.', 'Their professional title comes first.'],
+  ['Prefers neither', 'Mx.', 'A gender-neutral title.'],
+];
+
 function contactForm({ user, contact, allTags, error }) {
-  const c = contact || {};
+  const c = { kind: 'person', couple_style: 'formal', ...(contact || {}) };
   const isNew = !c.id;
   const f = (name, label, attrs = '', cls = '') => `
     <label class="f ${cls}">${label}
       <input name="${name}" value="${esc(c[name])}" ${attrs}>
     </label>`;
+  const sel = (name, label, options, cls = '') => `
+    <label class="f ${cls}">${label}
+      <select name="${name}"><option value=""></option>${options.map((o) => `<option${o === c[name] ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>
+    </label>`;
+  const personRow = (n, firstLabel) => `
+    <div class="namerow">
+      ${sel(`p${n}_title`, 'Title', N.TITLES)}
+      ${f(`p${n}_first`, firstLabel, 'maxlength="60" autocomplete="off"')}
+      ${f(`p${n}_middle`, 'Middle', 'maxlength="60" autocomplete="off"')}
+      ${f(`p${n}_last`, 'Last name', 'maxlength="60" autocomplete="off"')}
+      ${sel(`p${n}_suffix`, 'Suffix', N.SUFFIXES)}
+    </div>`;
+  const kinds = [['person', 'One person'], ['couple', 'Couple'], ['family', 'Family or business']];
   return layout({
     title: isNew ? 'New contact' : `Edit ${c.display_name}`,
-    page: 'page',
+    page: 'page wide',
     body: `<main class="wrap">
     ${subHeader({ back: isNew ? '/' : `/?c=${c.id}`, title: isNew ? 'New contact' : 'Edit contact', user, next: isNew ? '/c/new' : `/c/${c.id}/edit` })}
     ${error ? `<div class="flash bad" role="alert">${esc(error)}</div>` : ''}
-    <form method="post" action="${isNew ? '/c' : `/c/${c.id}`}" class="formcard" id="cform">
-      ${f('display_name', 'Display name', 'required maxlength="120" autocomplete="off" placeholder="Kate &amp; Tom Delaney"', 'span2')}
-      ${f('envelope_name', 'Envelope name line', 'maxlength="120" autocomplete="off" placeholder="Same as display name"', 'span2')}
-      ${f('address_1', 'Street address', 'maxlength="160" autocomplete="off"', 'span2')}
-      ${f('address_2', 'Apt, suite, unit (optional)', 'maxlength="160" autocomplete="off"', 'span2')}
-      ${f('city', 'City', 'maxlength="80"')}
-      ${f('region', 'State / region', 'maxlength="80"')}
-      ${f('postal_code', 'ZIP / postal code', 'maxlength="20"')}
-      ${f('country', 'Country (blank = US)', 'maxlength="60" list="countries"')}
-      ${f('phone', 'Phone', 'maxlength="40" type="tel"')}
-      ${f('email', 'Email', 'maxlength="120" type="email"')}
-      ${f('birthday', 'Birthday', 'maxlength="40" placeholder="Oct 9"')}
-      ${f('greeting', 'Greeting (Dear …)', 'maxlength="80" placeholder="Kate &amp; Tom"')}
-      <label class="f span4">Tags <span class="hint">separate with commas</span>
-        <input name="tags" id="tags" value="${esc((c.tags || []).join(', '))}" maxlength="400" autocomplete="off" placeholder="Family, Holiday cards">
-      </label>
-      ${allTags.length ? `<div class="span4 chips" id="tagpick">${allTags.map((t) => `<button type="button" class="pill" data-tag="${esc(t.name)}">+ ${esc(t.name)}</button>`).join('')}</div>` : ''}
-      <label class="f span4">Notes
-        <textarea name="notes" rows="3" maxlength="2000">${esc(c.notes)}</textarea>
-      </label>
-      <div class="span4 row end">
+    <div class="formgrid">
+    <form method="post" action="${isNew ? '/c' : `/c/${c.id}`}" class="cform" id="cform" data-kind="${esc(c.kind)}">
+      <section class="formcard">
+        <div class="span4 row between flexwrap">
+          <h2>Who's on the envelope</h2>
+          <div class="seg" role="radiogroup" aria-label="This contact is">
+            ${kinds.map(([v, l]) => `<label><input type="radio" name="kind" value="${v}"${c.kind === v ? ' checked' : ''}><span>${l}</span></label>`).join('')}
+          </div>
+        </div>
+        <div class="span4 only-family">
+          <div class="namerow two">
+            ${f('display_name', 'Family or business name', 'maxlength="120" autocomplete="off" placeholder="The Delaney Family, or Holbrook Pizza"')}
+            ${f('family_last', 'Family last name (optional)', 'maxlength="60" autocomplete="off" placeholder="Delaney"').replace('name="family_last" value=""', `name="family_last" value="${esc(c.kind === 'family' ? c.p1_last : '')}"`)}
+          </div>
+        </div>
+        <div class="span4 not-family">${personRow(1, 'First name')}</div>
+        <div class="span4 only-person marital">
+          <label class="f">Marital status <span class="hint">helps pick Mrs., Ms. or Miss</span>
+            <select name="p1_marital" id="marital"><option value=""></option>${Object.entries(N.MARITAL).map(([k, m]) => `<option value="${k}"${c.p1_marital === k ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}</select>
+          </label>
+          <p class="tip" id="maritaltip">${c.p1_marital && N.MARITAL[c.p1_marital] ? esc(N.MARITAL[c.p1_marital].tip) : 'Pick one and Rolli suggests the title. Her own preference always wins.'}</p>
+        </div>
+        <div class="span4 only-couple">${personRow(2, "Partner's first name")}</div>
+        <fieldset class="span4 only-couple styles">
+          <legend class="label">How to write it</legend>
+          ${Object.entries(N.STYLES).map(([k, l]) => `<label class="stylepick"><input type="radio" name="couple_style" value="${k}"${c.couple_style === k ? ' checked' : ''}><small>${esc(l)}</small><span class="typedx" data-example="${k}">${esc(N.envelope({ ...c, kind: 'couple', couple_style: k }))}</span></label>`).join('')}
+        </fieldset>
+        <div class="span4 envprev">
+          <div class="grow"><span class="label">Envelope line</span><span class="typedx big" id="envprev">${esc(c.envelope_name || N.envelope(c))}</span></div>
+          <div><span class="label">Letters start</span><span class="typedx" id="greetprev">Dear ${esc(c.greeting || N.greeting(c))},</span></div>
+        </div>
+        <div class="span4 row flexwrap gap">
+          <input type="hidden" name="envelope_custom" value="0">
+          <label class="check"><input type="checkbox" name="envelope_custom" value="1" id="envcustom"${c.envelope_custom ? ' checked' : ''}> Write my own envelope line</label>
+        </div>
+        <label class="f span2 owner" id="envown"${c.envelope_custom ? '' : ' hidden'}>Envelope line
+          <input name="envelope_name" value="${esc(c.envelope_custom ? c.envelope_name : '')}" maxlength="120" autocomplete="off">
+        </label>
+        <label class="f span2">Greeting <span class="hint">leave blank for Rolli's</span>
+          <input name="greeting" value="${esc(c.greeting_custom ? c.greeting : '')}" maxlength="80" autocomplete="off" placeholder="${esc(N.greeting(c) || 'Frank and Marie')}">
+        </label>
+      </section>
+
+      <section class="formcard">
+        <h2 class="span4">Address</h2>
+        ${f('address_1', 'Street address', 'maxlength="160" autocomplete="off"', 'span2')}
+        ${f('address_2', 'Apt, suite, unit (optional)', 'maxlength="160" autocomplete="off"', 'span2')}
+        ${f('city', 'City', 'maxlength="80"')}
+        ${f('region', 'State / region', 'maxlength="80"')}
+        ${f('postal_code', 'ZIP / postal code', 'maxlength="20"')}
+        ${f('country', 'Country (blank = US)', 'maxlength="60" list="countries"')}
+      </section>
+
+      <section class="formcard">
+        <h2 class="span4">Phone, fax and email</h2>
+        ${f('phone', 'Mobile', 'maxlength="40" type="tel"')}
+        ${f('landline', 'Landline', 'maxlength="40" type="tel"')}
+        ${f('fax', 'Fax', 'maxlength="40" type="tel"')}
+        ${f('email', 'Email', 'maxlength="120" type="email"')}
+      </section>
+
+      <section class="formcard">
+        ${f('birthday', 'Birthday', 'maxlength="40" placeholder="Oct 9"')}
+        <label class="f span3">Tags <span class="hint">separate with commas</span>
+          <input name="tags" id="tags" value="${esc((c.tags || []).join(', '))}" maxlength="400" autocomplete="off" placeholder="Family, Holiday cards">
+        </label>
+        ${allTags.length ? `<div class="span4 chips" id="tagpick">${allTags.map((t) => `<button type="button" class="pill" data-tag="${esc(t.name)}">+ ${esc(t.name)}</button>`).join('')}</div>` : ''}
+        <label class="f span4">Notes
+          <textarea name="notes" rows="3" maxlength="2000">${esc(c.notes)}</textarea>
+        </label>
+      </section>
+
+      <div class="row end flexwrap gap">
         ${isNew ? '' : `<button class="link red" form="delform">Delete contact</button><span class="grow"></span>`}
         <a class="btn ghost" href="${isNew ? '/' : `/?c=${c.id}`}">Cancel</a>
         <button class="btn">Save contact</button>
       </div>
     </form>
+    <aside class="guide">
+      <h2 class="serif">Which title?</h2>
+      <p class="muted small">Rolli suggests one from these rules. The person's own preference always wins.</p>
+      <dl class="guidelist">${GUIDE.map(([w, t, n]) => `<div><dt>${esc(w)}</dt><dd class="gt">${esc(t)}</dd><dd class="gn">${esc(n)}</dd></div>`).join('')}</dl>
+      <div class="guidebox small">
+        <b>Suffixes</b>
+        <span>Jr., Sr., II and III go after the name: Mr. Frank Aiello Jr.</span>
+        <span>Esq. replaces the title: Frank Aiello, Esq., never Mr. Frank Aiello, Esq.</span>
+        <span>Use Dr. or MD, not both: Dr. Ana Martinez.</span>
+        <b>Couples</b>
+        <span>Traditional: Mr. and Mrs. Robert Lopez. Ultra formal: Mr. Robert and Mrs. Kathy Lopez, which names her too.</span>
+      </div>
+    </aside>
+    </div>
     ${isNew ? '' : `<form id="delform" method="post" action="/c/${c.id}/delete" data-confirm="Delete ${esc(c.display_name)}? This can't be undone."></form>`}
     <datalist id="countries"><option value="Canada"><option value="Italy"><option value="Ireland"><option value="United Kingdom"><option value="Mexico"><option value="Germany"></datalist>
-    <p class="muted small">The envelope line and greeting fill themselves in from the display name if you leave them blank.</p>
-    </main>`,
+    </main>
+    <script src="/names.js?v=${V}"></script>`,
   });
 }
 
@@ -356,7 +449,7 @@ function envelopes({ user, contacts, missing, sel, size, font, showReturn, retur
 // --- mail merge -----------------------------------------------------------------------
 
 const MERGE_FIELDS = [
-  ['greeting', 'Greeting'], ['envelope_name', 'Envelope name'], ['display_name', 'Display name'],
+  ['greeting', 'Greeting'], ['envelope_name', 'Envelope name'], ['title', 'Title'], ['first_name', 'First name'], ['last_name', 'Last name'],
   ['address', 'Address block'], ['street', 'Street'], ['city', 'City'], ['state', 'State'],
   ['zip', 'ZIP'], ['today', "Today's date"],
 ];
@@ -365,6 +458,7 @@ function merge({ user, contacts, sel, templates, template, selfUrl, flash }) {
   const { hidden, qs } = selectionBits(sel);
   const data = contacts.map((c) => ({
     id: c.id, greeting: c.greeting, envelope_name: c.envelope_name || c.display_name, display_name: c.display_name,
+    title: c.p1_title, first_name: c.p1_first, last_name: c.p1_last || c.p2_last,
     address: addressLines(c).join('\n'), street: [c.address_1, c.address_2].filter(Boolean).join(', '),
     city: c.city, state: c.region, zip: c.postal_code, country: c.country,
   }));
@@ -548,7 +642,9 @@ function rolodex({ user, card, prevId, nextId, pos, count, letters, season, card
         <div class="icard-body">
           <div class="typed">${hasAddress(card) ? lines.map(esc).join('<br>') : `${esc(lines[0] || '')}<br><span class="warn">No mailing address</span>`}</div>
           <div class="typed">
-            ${card.phone ? `<div>☎ <a href="tel:${esc(card.phone.replace(/[^\d+]/g, ''))}">${esc(card.phone)}</a></div>` : ''}
+            ${card.landline ? `<div>☎ <a href="tel:${esc(card.landline.replace(/[^\d+]/g, ''))}">${esc(card.landline)}</a></div>` : ''}
+            ${card.phone ? `<div>✆ <a href="tel:${esc(card.phone.replace(/[^\d+]/g, ''))}">${esc(card.phone)}</a></div>` : ''}
+            ${card.fax ? `<div>⎙ Fax ${esc(card.fax)}</div>` : ''}
             ${card.email ? `<div>✉ <a href="mailto:${esc(card.email)}">${esc(card.email)}</a></div>` : ''}
             ${card.birthday ? `<div>✦ Birthday ${esc(card.birthday)}</div>` : ''}
           </div>

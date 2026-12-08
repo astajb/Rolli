@@ -68,9 +68,26 @@ const tagList = (s) => [...new Set(String(s || '').split(',').map((t) => clean(t
 
 function contactFromBody(b) {
   const c = {};
-  for (const f of FIELDS) c[f] = f === 'notes' ? cleanML(b[f], 2000) : clean(b[f], f === 'address_1' || f === 'address_2' ? 160 : 120);
+  const one = (v) => (Array.isArray(v) ? v.at(-1) : v);
+  for (const f of FIELDS) c[f] = f === 'notes' ? cleanML(one(b[f]), 2000) : clean(one(b[f]), f === 'address_1' || f === 'address_2' ? 160 : 120);
+  // Let Rolli decide (auto-detect) when the form didn't say.
+  c.envelope_custom = b.envelope_custom === undefined ? undefined : one(b.envelope_custom);
+  c.greeting_custom = undefined;
+  if (c.envelope_custom === '1' && !c.envelope_name) c.envelope_custom = '0';
+  const clear = (n) => { for (const k of ['title', 'first', 'middle', 'last', 'suffix']) c[`p${n}_${k}`] = ''; };
+  if (c.kind === 'family') {
+    clear(1); clear(2); c.p1_marital = '';
+    c.p1_last = clean(b.family_last, 60);
+  } else if (c.kind === 'person') {
+    clear(2);
+  } else if (c.kind === 'couple') {
+    c.p1_marital = '';
+  }
+  // A form that only sent a name (older clients, tests): let Rolli split it.
+  if (b.kind === undefined) for (const f of ['kind', 'couple_style']) delete c[f];
   return c;
 }
+const hasName = (c) => Boolean(c.display_name || c.p1_first || c.p1_last || c.p2_first);
 
 // Which contacts a print or merge is for: ticked ids, or else everyone in the current filter.
 function selection(req) {
@@ -143,7 +160,7 @@ app.get('/c/new', needUser, (req, res) => res.send(v.contactForm({ user: req.use
 
 app.post('/c', needUser, (req, res) => {
   const c = contactFromBody(req.body);
-  if (!c.display_name) return res.status(400).send(v.contactForm({ user: req.user, contact: { ...c, tags: tagList(req.body.tags) }, allTags: q.tags(), error: 'Give the contact a name.' }));
+  if (!hasName(c)) return res.status(400).send(v.contactForm({ user: req.user, contact: { ...c, tags: tagList(req.body.tags) }, allTags: q.tags(), error: 'Give the contact a name.' }));
   const id = q.create(c, tagList(req.body.tags), req.user.id);
   flash(res, `Added ${c.display_name}.`);
   res.redirect(`/?c=${id}`);
@@ -159,7 +176,7 @@ app.post('/c/:id', needUser, (req, res) => {
   const id = Number(req.params.id);
   if (!q.contact(id)) return res.status(404).send(v.notFound({ user: req.user }));
   const c = contactFromBody(req.body);
-  if (!c.display_name) return res.status(400).send(v.contactForm({ user: req.user, contact: { ...c, id, tags: tagList(req.body.tags) }, allTags: q.tags(), error: 'Give the contact a name.' }));
+  if (!hasName(c)) return res.status(400).send(v.contactForm({ user: req.user, contact: { ...c, id, tags: tagList(req.body.tags) }, allTags: q.tags(), error: 'Give the contact a name.' }));
   q.update(id, c, tagList(req.body.tags), req.user.id);
   flash(res, 'Saved.');
   res.redirect(`/?c=${id}`);
@@ -361,10 +378,15 @@ app.post('/import/:id', needUser, (req, res) => {
 // --- export --------------------------------------------------------------------------------
 
 const EXPORT_COLS = [
-  ['Display Name', 'display_name'], ['Envelope Name', 'envelope_name'], ['Greeting', 'greeting'],
+  ['Display Name', 'display_name'], ['Contact Type', 'kind'],
+  ['Title', 'p1_title'], ['First Name', 'p1_first'], ['Middle Name', 'p1_middle'], ['Last Name', 'p1_last'], ['Suffix', 'p1_suffix'],
+  ['Marital Status', 'p1_marital'],
+  ['Partner Title', 'p2_title'], ['Partner First Name', 'p2_first'], ['Partner Middle Name', 'p2_middle'],
+  ['Partner Last Name', 'p2_last'], ['Partner Suffix', 'p2_suffix'], ['Envelope Style', 'couple_style'],
+  ['Envelope Name', 'envelope_name'], ['Greeting', 'greeting'],
   ['Address 1', 'address_1'], ['Address 2', 'address_2'], ['City', 'city'], ['State', 'region'],
-  ['ZIP', 'postal_code'], ['Country', 'country'], ['Phone', 'phone'], ['Email', 'email'],
-  ['Birthday', 'birthday'], ['Notes', 'notes'],
+  ['ZIP', 'postal_code'], ['Country', 'country'], ['Mobile', 'phone'], ['Landline', 'landline'], ['Fax', 'fax'],
+  ['Email', 'email'], ['Birthday', 'birthday'], ['Notes', 'notes'],
 ];
 const day = () => new Date().toISOString().slice(0, 10);
 
@@ -382,9 +404,11 @@ app.get('/export.csv', (req, res) => {
 // Laid out for Word / LibreOffice mail merge: one column per field, plain names.
 app.get('/merge.csv', (req, res) => {
   const { contacts } = selection(req);
-  const headers = ['EnvelopeName', 'Greeting', 'Address1', 'Address2', 'City', 'State', 'ZIP', 'Country', 'AddressBlock', 'Email', 'Phone'];
+  const headers = ['EnvelopeName', 'Greeting', 'Title', 'FirstName', 'LastName', 'Suffix', 'Address1', 'Address2', 'City', 'State', 'ZIP', 'Country', 'AddressBlock', 'Email', 'Phone', 'Landline', 'Fax'];
   const records = contacts.map((c) => ({
-    EnvelopeName: c.envelope_name || c.display_name, Greeting: c.greeting, Address1: c.address_1, Address2: c.address_2,
+    EnvelopeName: c.envelope_name || c.display_name, Greeting: c.greeting,
+    Title: c.p1_title, FirstName: c.p1_first, LastName: c.p1_last || c.p2_last, Suffix: c.p1_suffix, Landline: c.landline, Fax: c.fax,
+    Address1: c.address_1, Address2: c.address_2,
     City: c.city, State: c.region, ZIP: c.postal_code, Country: c.country,
     AddressBlock: v.addressLines(c, { name: false }).join('\n'), Email: c.email, Phone: c.phone,
   }));
@@ -395,9 +419,13 @@ app.get('/export.vcf', (req, res) => {
   const { contacts } = selection(req);
   const e = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/([,;])/g, '\\$1');
   const cards = contacts.map((c) => [
-    'BEGIN:VCARD', 'VERSION:3.0', `FN:${e(c.display_name)}`, `N:;${e(c.display_name)};;;`,
+    'BEGIN:VCARD', 'VERSION:3.0', `FN:${e(c.display_name)}`,
+    c.kind === 'family' ? `N:;${e(c.display_name)};;;` : `N:${e(c.p1_last)};${e(c.p1_first)};${e(c.p1_middle)};${e(c.p1_title)};${e(c.p1_suffix)}`,
+    c.kind === 'family' && 'ORG:' + e(c.display_name),
+    c.kind === 'couple' && c.p2_first && `X-SPOUSE:${e([c.p2_first, c.p2_last].filter(Boolean).join(' '))}`,
     (c.address_1 || c.city) && `ADR;TYPE=HOME:;${e(c.address_2)};${e(c.address_1)};${e(c.city)};${e(c.region)};${e(c.postal_code)};${e(c.country)}`,
-    c.phone && `TEL:${e(c.phone)}`, c.email && `EMAIL:${e(c.email)}`,
+    c.phone && `TEL;TYPE=CELL:${e(c.phone)}`, c.landline && `TEL;TYPE=HOME,VOICE:${e(c.landline)}`, c.fax && `TEL;TYPE=FAX:${e(c.fax)}`,
+    c.email && `EMAIL:${e(c.email)}`,
     c.notes && `NOTE:${e(c.notes)}`, c.tags.length && `CATEGORIES:${c.tags.map(e).join(',')}`, 'END:VCARD',
   ].filter(Boolean).join('\r\n'));
   res.type('text/vcard; charset=utf-8').attachment(`rolli-contacts-${day()}.vcf`).send(cards.join('\r\n') + '\r\n');

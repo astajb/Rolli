@@ -105,7 +105,7 @@ test('envelopes and mail merge render for a tag; print log records it', async ()
 
 test('exports: Rolli CSV round-trips through the importer, Word CSV has fields', async () => {
   const out = await (await req('GET', '/export.csv')).text();
-  assert.match(out, /^\uFEFF?Display Name,Envelope Name,Greeting/);
+  assert.match(out, /^\uFEFF?Display Name,Contact Type,Title,First Name/);
   const { parseFile } = require('../src/importer');
   const back = parseFile(Buffer.from(out)).contacts;
   const aiello = back.find((c) => c.display_name === 'Frank Aiello');
@@ -114,8 +114,8 @@ test('exports: Rolli CSV round-trips through the importer, Word CSV has fields',
   assert.ok(aiello.tags.includes('Holiday cards'));
 
   const word = await (await req('GET', '/merge.csv?tag=Family')).text();
-  assert.match(word, /EnvelopeName,Greeting,Address1/);
-  assert.match(word, /Mr\. Frank Aiello,Frank,22 Larch Rd/);
+  assert.match(word, /EnvelopeName,Greeting,Title,FirstName,LastName,Suffix,Address1/);
+  assert.match(word, /Mr\. Frank Aiello,Frank,Mr\.,Frank,Aiello,,22 Larch Rd/);
 });
 
 test('add, edit and delete a contact by hand', async () => {
@@ -123,12 +123,35 @@ test('add, edit and delete a contact by hand', async () => {
   assert.equal(r.status, 302);
   const id = r.headers.get('location').match(/c=(\d+)/)[1];
   const page = await (await req('GET', `/?c=${id}`)).text();
-  assert.match(page, /Kate &amp; Tom Byrne<br>1 Elm St<br>Holbrook, NY 11741/);
-  assert.match(page, /Kate &amp; Tom<\/span>/); // greeting filled in
-  await req('POST', `/c/${id}`, form({ display_name: 'Kate & Tom Byrne', envelope_name: 'The Byrne Family', address_1: '1 Elm St', city: 'Holbrook', region: 'NY', postal_code: '11741', tags: 'Neighbors' }));
+  assert.match(page, /Kate and Tom Byrne<br>1 Elm St<br>Holbrook, NY 11741/);
+  assert.match(page, /Dear Kate and Tom,<\/span>/); // greeting filled in
+  await req('POST', `/c/${id}`, form({ display_name: 'Kate & Tom Byrne', envelope_custom: '1', envelope_name: 'The Byrne Family', address_1: '1 Elm St', city: 'Holbrook', region: 'NY', postal_code: '11741', tags: 'Neighbors' }));
   assert.match(await (await req('GET', `/?c=${id}`)).text(), /The Byrne Family/);
   assert.equal((await req('POST', `/c/${id}/delete`)).status, 302);
   assert.equal((await req('GET', `/?c=${id}`)).status, 200);
+});
+
+test('v0.3: couple with titles, ultra formal style, landline and fax, own envelope line', async () => {
+  const body = { kind: 'couple', p1_title: 'Mr.', p1_first: 'Robert', p1_last: 'Lopez', p2_title: 'Mrs.', p2_first: 'Kathy', p2_last: 'Lopez',
+    couple_style: 'formal', envelope_custom: '0', address_1: '9 Oak St', city: 'Holbrook', region: 'NY', postal_code: '11741',
+    phone: '(631) 555-3000', landline: '(631) 555-3001', fax: '(631) 555-3002', tags: 'Family' };
+  const r = await req('POST', '/c', form(body));
+  const id = r.headers.get('location').match(/c=(\d+)/)[1];
+  let page = await (await req('GET', `/?c=${id}`)).text();
+  assert.match(page, /Mr\. Robert and Mrs\. Kathy Lopez<br>9 Oak St/);
+  assert.match(page, /Robert &amp; Kathy Lopez/);
+  assert.match(page, /555-3001/);
+  assert.match(page, /555-3002/);
+  await req('POST', `/c/${id}`, form({ ...body, couple_style: 'trad' }));
+  assert.match(await (await req('GET', `/?c=${id}`)).text(), /Mr\. and Mrs\. Robert Lopez<br>/);
+  await req('POST', `/c/${id}`, form({ ...body, envelope_custom: '1', envelope_name: 'Mr. Robert and Kathy Lopez' }));
+  assert.match(await (await req('GET', `/?c=${id}`)).text(), /Mr\. Robert and Kathy Lopez<br>/);
+  const formPage = await (await req('GET', `/c/${id}/edit`)).text();
+  assert.match(formPage, /name="envelope_custom" value="1" id="envcustom" checked/);
+  // One widowed woman: title stays as chosen, marital status is kept.
+  const w = await req('POST', '/c', form({ kind: 'person', p1_title: 'Mrs.', p1_first: 'Rose', p1_last: 'Greco', p1_marital: 'widowed', address_1: '1 A St', city: 'Holbrook', region: 'NY', postal_code: '11741' }));
+  const wid = w.headers.get('location').match(/c=(\d+)/)[1];
+  assert.match(await (await req('GET', `/?c=${wid}`)).text(), /Mrs\. Rose Greco<br>1 A St/);
 });
 
 test('backup downloads a real SQLite file', async () => {

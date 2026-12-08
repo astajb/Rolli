@@ -1,9 +1,10 @@
 // Turns an uploaded CSV or vCard file into Rolli contacts, and flags duplicates.
 const csv = require('./csv');
+const N = require('../public/names.js');
 
 const FIELDS = [
   'display_name', 'envelope_name', 'greeting', 'address_1', 'address_2',
-  'city', 'region', 'postal_code', 'country', 'phone', 'email', 'birthday', 'notes',
+  'city', 'region', 'postal_code', 'country', 'phone', 'landline', 'fax', 'email', 'birthday', 'notes',
 ];
 
 // Header spellings from Google Contacts (old and new), Outlook, Apple, Excel lists and Rolli's own
@@ -14,8 +15,16 @@ const ALIASES = {
   first: ['firstname', 'givenname', 'first', 'fname', 'forename'],
   middle: ['middlename', 'additionalname'],
   last: ['lastname', 'familyname', 'surname', 'last', 'lname'],
-  prefix: ['nameprefix', 'prefix', 'title'],
+  prefix: ['nameprefix', 'prefix', 'title', 'honorific', 'salutationtitle'],
   suffix: ['namesuffix', 'suffix'],
+  kind: ['contacttype', 'type', 'kind'],
+  couple_style: ['envelopestyle', 'couplestyle'],
+  marital: ['maritalstatus', 'marital'],
+  p2_title: ['partnertitle', 'spousetitle', 'partnerprefix', 'spouseprefix'],
+  p2_first: ['partnerfirstname', 'spousefirstname', 'partnerfirst', 'spouse', 'partner', 'spousename', 'partnername'],
+  p2_middle: ['partnermiddlename', 'spousemiddlename'],
+  p2_last: ['partnerlastname', 'spouselastname', 'partnerlast'],
+  p2_suffix: ['partnersuffix', 'spousesuffix'],
   nickname: ['nickname'],
   company: ['organizationname', 'organization1name', 'company', 'organization', 'businessname'],
   envelope_name: ['envelopename', 'envelopenameline', 'mailingname', 'addressee', 'addressname'],
@@ -33,8 +42,10 @@ const ALIASES = {
   country: ['address1country', 'country', 'countryregion', 'homecountryregion', 'homecountry',
     'mailingcountry', 'othercountryregion', 'businesscountryregion'],
   formatted: ['address1formatted', 'formattedaddress', 'fulladdress'],
-  phone: ['phone1value', 'phone', 'phonenumber', 'mobilephone', 'mobile', 'cell', 'cellphone', 'homephone',
-    'telephone', 'tel', 'primaryphone', 'phone2value', 'businessphone', 'otherphone'],
+  phone: ['mobilephone', 'mobile', 'cell', 'cellphone', 'mobilenumber', 'cellnumber', 'phone', 'phonenumber',
+    'telephone', 'tel', 'primaryphone', 'businessphone', 'otherphone'],
+  landline: ['landline', 'landlinephone', 'homephone', 'home', 'housephone', 'homephone2', 'homenumber'],
+  fax: ['fax', 'faxnumber', 'homefax', 'businessfax', 'otherfax', 'fax1'],
   email: ['email1value', 'email', 'emailaddress', 'mail', 'email2value', 'email2address', 'primaryemail'],
   birthday: ['birthday', 'birthdate', 'dateofbirth', 'dob', 'bday'],
   notes: ['notes', 'note', 'comments', 'comment', 'memo'],
@@ -89,8 +100,7 @@ function pick(rec, cols) {
 function toContact(raw) {
   const first = tidy(raw.first);
   const last = tidy(raw.last);
-  const personal = tidy([first, last].filter(Boolean).join(' '));
-  const display = tidy(raw.display_name) || personal || tidy(raw.nickname) || tidy(raw.company);
+  const typed = tidy(raw.display_name);
 
   let street = String(raw.street || '');
   let address2 = tidy(raw.address_2);
@@ -105,11 +115,37 @@ function toContact(raw) {
   const address1 = lines[0] || '';
   if (lines.length > 1) address2 = [lines.slice(1).join(', '), address2].filter(Boolean).join(', ');
 
-  const contact = {
-    display_name: display.slice(0, 120),
-    envelope_name: tidy(raw.envelope_name).slice(0, 120)
-      || (tidy(raw.prefix) && personal ? tidy(`${raw.prefix} ${personal} ${raw.suffix || ''}`) : display).slice(0, 120),
-    greeting: (tidy(raw.greeting) || first || tidy(raw.nickname)).slice(0, 80),
+  // Name parts: from separate columns when the file has them, else guessed from one Name column.
+  let parts = {};
+  if (first || last) {
+    parts = { kind: 'person', p1_title: raw.prefix, p1_first: first, p1_middle: raw.middle, p1_last: last, p1_suffix: raw.suffix };
+  } else if (typed) {
+    parts = N.split(typed);
+    if (raw.prefix && !parts.p1_title) parts.p1_title = raw.prefix;
+    if (raw.suffix && !parts.p1_suffix) parts.p1_suffix = raw.suffix;
+  } else if (tidy(raw.nickname) || tidy(raw.company)) {
+    parts = N.split(tidy(raw.nickname) || tidy(raw.company));
+    if (parts.kind !== 'family' && !tidy(raw.nickname)) parts = { kind: 'family' };
+  }
+  if (raw.p2_first || raw.p2_last) {
+    Object.assign(parts, { kind: 'couple', p2_title: raw.p2_title, p2_first: raw.p2_first, p2_middle: raw.p2_middle, p2_last: raw.p2_last || parts.p1_last, p2_suffix: raw.p2_suffix });
+  }
+  const kindRaw = tidy(raw.kind).toLowerCase();
+  if (['person', 'couple', 'family'].includes(kindRaw)) parts.kind = kindRaw;
+  const style = tidy(raw.couple_style).toLowerCase();
+  const styleId = Object.keys(N.STYLES).find((k) => k === style || N.STYLES[k].toLowerCase() === style);
+  if (styleId) parts.couple_style = styleId;
+  else if (parts.kind === 'couple') parts.couple_style = 'casual';
+  const marital = tidy(raw.marital).toLowerCase().replace(/\s+/g, '');
+  const maritalId = { married: 'married', widowed: 'widowed', widow: 'widowed', divorced: 'divorced', single: 'never', nevermarried: 'never', never: 'never' }[marital];
+
+  const contact = { ...Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, tidy(v).slice(0, 80)])) };
+  if (maritalId) contact.p1_marital = maritalId;
+  contact.display_name = (contact.kind === 'family' ? (typed || tidy(raw.company) || N.display(contact)) : (N.display(contact) || typed)).slice(0, 120);
+  const envAuto = N.envelope(contact) || contact.display_name;
+  Object.assign(contact, {
+    envelope_name: (tidy(raw.envelope_name) || envAuto).slice(0, 120),
+    greeting: (tidy(raw.greeting) || N.greeting(contact) || tidy(raw.nickname)).slice(0, 80),
     address_1: address1.slice(0, 160),
     address_2: address2.slice(0, 160),
     city: tidy(raw.city).slice(0, 80),
@@ -117,12 +153,28 @@ function toContact(raw) {
     postal_code: tidy(raw.postal_code).slice(0, 20),
     country: cleanCountry(raw.country).slice(0, 60),
     phone: firstOf(raw.phone).slice(0, 40),
+    landline: firstOf(raw.landline).slice(0, 40),
+    fax: firstOf(raw.fax).slice(0, 40),
     email: firstOf(raw.email).slice(0, 120),
     birthday: cleanBirthday(raw.birthday),
     notes: String(raw.notes || '').trim().slice(0, 2000),
     tags: cleanTags(raw.tags),
-  };
+  });
   return contact;
+}
+
+// Google Contacts puts every number in "Phone N - Value" with a "Phone N - Label" (or "- Type") beside it.
+function labelledPhones(rec, headers, raw) {
+  for (const h of headers) {
+    const m = h.match(/^Phone (\d+) - Value$/i);
+    if (!m) continue;
+    const value = firstOf(rec[h]);
+    if (!value) continue;
+    const label = String(rec[`Phone ${m[1]} - Label`] || rec[`Phone ${m[1]} - Type`] || '').toLowerCase();
+    const slot = /fax/.test(label) ? 'fax' : /home|landline|main|house/.test(label) ? 'landline' : /mobile|cell|iphone/.test(label) ? 'phone' : null;
+    if (slot && !raw[slot]) raw[slot] = value;
+    else if (!slot && !raw.phone) raw.phone = value;
+  }
 }
 
 function fromCsv(input) {
@@ -134,9 +186,11 @@ function fromCsv(input) {
   if (!known) {
     throw new Error("Rolli couldn't find a name or address column. The first row of the file should hold column names such as Name, Address, City, State and ZIP.");
   }
+  const googlePhones = headers.some((h) => /^Phone \d+ - Value$/i.test(h));
   const contacts = records.map((rec) => {
     const raw = {};
-    for (const field of Object.keys(ALIASES)) raw[field] = pick(rec, map[field]);
+    for (const field of Object.keys(ALIASES)) raw[field] = pick(rec, map[field].filter((h) => !/^Phone \d+ - Value$/i.test(h)));
+    if (googlePhones) labelledPhones(rec, headers, raw);
     return toContact(raw);
   });
   const matched = Object.entries(map).filter(([, c]) => c.length).map(([f, c]) => `${f} ← ${c[0]}`);
@@ -185,6 +239,7 @@ function fromVcard(input) {
       const p = params.join(';').toUpperCase();
       if (p.includes('QUOTED-PRINTABLE')) value = decodeQP(value);
       if (name === 'FN') raw.display_name = unescapeV(value);
+      else if (name === 'X-SPOUSE' || name === 'X-ABRELATEDNAMES') raw.p2_first = raw.p2_first || unescapeV(value).split(' ')[0];
       else if (name === 'N') {
         const [last, first, middle, prefix, suffix] = splitV(value);
         Object.assign(raw, { last, first, middle, prefix, suffix });
@@ -196,14 +251,18 @@ function fromVcard(input) {
         const [pobox, ext, street, city, region, postal, country] = splitV(value);
         Object.assign(raw, { pobox, address_2: ext, street, city, region, postal_code: postal, country });
         adrPref = adrPref || isHome || 'any';
-      } else if (name === 'TEL' && !raw.phone) raw.phone = value;
+      } else if (name === 'TEL') {
+        const slot = /FAX/.test(p) ? 'fax' : /CELL|MOBILE|IPHONE/.test(p) ? 'phone' : /HOME|VOICE|LANDLINE/.test(p) ? 'landline' : 'phone';
+        if (!raw[slot]) raw[slot] = value;
+        else if (!raw.phone) raw.phone = value;
+      }
       else if (name === 'EMAIL' && !raw.email) raw.email = value;
       else if (name === 'BDAY') raw.birthday = value.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
       else if (name === 'NOTE') raw.notes = unescapeV(value);
       else if (name === 'CATEGORIES') raw.tags = unescapeV(value);
     }
-    // vCard keeps the first name in N; the combined name goes in FN.
-    if (!raw.display_name) raw.display_name = '';
+    // vCard keeps the parts in N; FN is only the fallback.
+    if (raw.first || raw.last) raw.display_name = '';
     return toContact(raw);
   });
   return { contacts, format: 'vcard', columns: null, matched: [] };

@@ -39,6 +39,48 @@
     });
   }
 
+  // --- contact form: kind, title suggestions, live envelope preview ---------------------------
+  const cform = $('#cform');
+  if (cform && window.RolliNames) {
+    const N = window.RolliNames;
+    const val = (n) => { const el = cform.elements[n]; return el ? (el.value || '') : ''; };
+    const marital = $('#marital');
+    const tip = $('#maritaltip');
+    const titleSel = cform.elements.p1_title;
+    let autoTitle = false;
+    const data = () => {
+      const kind = (cform.querySelector('input[name=kind]:checked') || {}).value || 'person';
+      const c = { kind, couple_style: (cform.querySelector('input[name=couple_style]:checked') || {}).value || 'formal', display_name: val('display_name') };
+      for (const n of [1, 2]) for (const k of ['title', 'first', 'middle', 'last', 'suffix']) c[`p${n}_${k}`] = val(`p${n}_${k}`);
+      if (kind === 'family') { c.p1_last = val('family_last'); for (const k of ['title', 'first', 'middle', 'suffix']) c[`p1_${k}`] = ''; }
+      if (kind === 'person') for (const k of ['title', 'first', 'middle', 'last', 'suffix']) c[`p2_${k}`] = '';
+      return c;
+    };
+    const render = () => {
+      const c = data();
+      cform.dataset.kind = c.kind;
+      const own = $('#envcustom').checked;
+      $('#envown').hidden = !own;
+      const typed = val('envelope_name');
+      $('#envprev').textContent = own && typed ? typed : (N.envelope(c) || '—');
+      const g = val('greeting') || N.greeting(c);
+      $('#greetprev').textContent = g ? `Dear ${g},` : '—';
+      cform.elements.greeting.placeholder = N.greeting(c) || '';
+      $$('[data-example]', cform).forEach((el) => { el.textContent = N.envelope({ ...c, kind: 'couple', couple_style: el.dataset.example }) || '—'; });
+    };
+    if (marital) marital.addEventListener('change', () => {
+      const m = N.MARITAL[marital.value];
+      tip.textContent = m ? m.tip : 'Pick one and Rolli suggests the title. Her own preference always wins.';
+      // Suggest a title, unless someone already picked one by hand.
+      if (m && (!titleSel.value || autoTitle)) { titleSel.value = m.title; autoTitle = true; }
+      render();
+    });
+    titleSel.addEventListener('change', () => { autoTitle = false; });
+    cform.addEventListener('input', render);
+    cform.addEventListener('change', render);
+    render();
+  }
+
   // --- contact list: ticked contacts survive clicking around ----------------------------
   const sel = $('#sel');
   if (sel) {
