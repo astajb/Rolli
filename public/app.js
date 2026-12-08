@@ -9,6 +9,36 @@
   // Forms that refresh as soon as an option changes.
   $$('form[data-autosubmit]').forEach((f) => f.addEventListener('change', () => f.submit()));
 
+  // --- light / dark, switched in place ---------------------------------------------------
+  $$('[data-theme-toggle]').forEach((b) => b.addEventListener('click', (e) => {
+    e.preventDefault();
+    const root = document.documentElement;
+    const dark = root.dataset.theme !== 'dark';
+    root.dataset.theme = dark ? 'dark' : 'light';
+    document.cookie = `rolli_theme=${dark ? 'dark' : 'light'}; Path=/; Max-Age=${60 * 60 * 24 * 400}; SameSite=Lax`;
+    const meta = $('meta[name=theme-color]');
+    if (meta) meta.content = dark ? '#14171C' : '#ffffff';
+  }));
+
+  // --- rolodex: arrow keys and swipes flip cards --------------------------------------------
+  const deck = $('.deck');
+  if (deck) {
+    const go = (id) => { if (id && id !== '0') location.href = `/rolodex?c=${id}`; };
+    document.addEventListener('keydown', (e) => {
+      if (e.target.closest('input, textarea, select')) return;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') go(deck.dataset.prev);
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') go(deck.dataset.next);
+    });
+    let x0 = null;
+    deck.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; }, { passive: true });
+    deck.addEventListener('touchend', (e) => {
+      if (x0 == null) return;
+      const dx = e.changedTouches[0].clientX - x0;
+      if (Math.abs(dx) > 60) go(dx > 0 ? deck.dataset.prev : deck.dataset.next);
+      x0 = null;
+    });
+  }
+
   // --- contact list: ticked contacts survive clicking around ----------------------------
   const sel = $('#sel');
   if (sel) {

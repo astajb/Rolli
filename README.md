@@ -8,6 +8,10 @@ A dead-simple household rolodex. Keep everyone's mailing address in one place, t
 - **Envelopes**: #10, A7, A2 and A9, with an optional return address. Prints one envelope per page through the browser's print dialog, so any printer works, and **Save as PDF** gives you a PDF.
 - **Mail merge letters**: write a letter once with fields like `{greeting}` and `{address}`, then print it or save one PDF with a page per contact. There's also a CSV laid out for Word or LibreOffice mail merge.
 - **Print log**: every contact shows when it last got an envelope or letter.
+- **Rolodex view**: flip through index cards with the arrow keys or a swipe. Stamp a card "sent" and track this year's holiday cards on a checklist.
+- **Birthdays**: the next two months of birthdays, on the rolodex.
+- **Map**: every contact on a map, coloured by how many days mail takes to reach them from your address, by USPS First-Class Mail, USPS Ground Advantage, UPS Ground or FedEx Ground. A mail-by planner tells you the last day to send for an arrive-by date.
+- **Light and dark mode.**
 - **Name-only users**: tap your name, no passwords. Rolli notes who added and changed what.
 - **One container, one SQLite file**: easy to run and easy to back up.
 
@@ -50,6 +54,13 @@ docker compose pull && docker compose up -d
 | `PORT`          | `3000`  | Port inside the container. |
 | `DATA_DIR`      | `/data` | Where `rolli.db` lives. |
 | `MAX_IMPORT_MB` | `10`    | Largest CSV or vCard file you can import. |
+| `GEOCODE`       | on      | Set to `off` to stop looking up addresses for the map. |
+
+## The map and shipping times
+
+To put people on the map, Rolli looks up each address once, in the background, one per second: U.S. addresses with the U.S. Census Bureau geocoder, everything else with OpenStreetMap's Nominatim. Both are free and need no account, but the server needs internet access, and the address text is sent to them. Map tiles come from OpenStreetMap.
+
+Shipping times are **estimates**: days grow with distance from your address, following the shape of each carrier's published service maps. Ground services count Monday to Friday, USPS Monday to Saturday, and nobody delivers on New Year's Day, July 4 or Christmas. Treat them as a planning guide, not a guarantee.
 
 ## Importing a CSV
 

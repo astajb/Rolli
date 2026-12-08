@@ -69,11 +69,26 @@ db.exec(`
     payload TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS card_sent (
+    contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+    season TEXT NOT NULL,
+    sent_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    sent_at TEXT NOT NULL,
+    PRIMARY KEY (contact_id, season)
+  );
   CREATE INDEX IF NOT EXISTS idx_contacts_sort ON contacts(sort_name, display_name);
   CREATE INDEX IF NOT EXISTS idx_print_contact ON print_log(contact_id, printed_at);
 `);
 
+// v0.2.0: map coordinates. geo_status: '' = waiting, ok, approx (town only), fail.
+const contactCols = db.prepare('PRAGMA table_info(contacts)').all().map((c) => c.name);
+for (const [col, def] of [['lat', 'REAL'], ['lng', 'REAL'], ['geo_status', "TEXT NOT NULL DEFAULT ''"], ['geo_at', 'TEXT']]) {
+  if (!contactCols.includes(col)) db.exec(`ALTER TABLE contacts ADD COLUMN ${col} ${def}`);
+}
+
 const now = () => new Date().toISOString();
+const ADDR = ['address_1', 'city', 'region', 'postal_code', 'country'];
+const addrKey = (c) => ADDR.map((f) => String(c[f] || '').trim().toLowerCase()).join('|');
 
 const FIELDS = [
   'display_name', 'envelope_name', 'greeting', 'address_1', 'address_2', 'city', 'region',
@@ -145,6 +160,18 @@ const st = {
   getImport: db.prepare('SELECT * FROM imports WHERE id = ?'),
   dropImport: db.prepare('DELETE FROM imports WHERE id = ?'),
   oldImports: db.prepare("DELETE FROM imports WHERE created_at < ?"),
+  resetGeo: db.prepare("UPDATE contacts SET lat = NULL, lng = NULL, geo_status = '', geo_at = NULL WHERE id = ?"),
+  nextGeo: db.prepare(`SELECT * FROM contacts WHERE geo_status = '' AND (address_1 != '' OR city != '' OR postal_code != '')
+    ORDER BY id LIMIT 1`),
+  noAddrGeo: db.prepare(`UPDATE contacts SET geo_status = 'fail' WHERE geo_status = '' AND address_1 = '' AND city = '' AND postal_code = ''`),
+  setGeo: db.prepare('UPDATE contacts SET lat = ?, lng = ?, geo_status = ?, geo_at = ? WHERE id = ?'),
+  geoCounts: db.prepare("SELECT geo_status AS s, COUNT(*) AS n FROM contacts GROUP BY geo_status"),
+  mapRows: db.prepare(`SELECT id, display_name, address_1, city, region, postal_code, country, lat, lng, geo_status FROM contacts
+    ORDER BY sort_name, display_name COLLATE NOCASE`),
+  sent: db.prepare('SELECT contact_id, sent_at FROM card_sent WHERE season = ?'),
+  markSent: db.prepare('INSERT OR REPLACE INTO card_sent (contact_id, season, sent_by, sent_at) VALUES (?, ?, ?, ?)'),
+  unmarkSent: db.prepare('DELETE FROM card_sent WHERE contact_id = ? AND season = ?'),
+  allBirthdays: db.prepare("SELECT id, display_name, greeting, birthday FROM contacts WHERE birthday != ''"),
 };
 
 const LIST_SQL = `
@@ -210,8 +237,10 @@ const q = {
   }),
 
   update: db.transaction((id, data, tags, by) => {
+    const before = st.contact.get(id);
     const c = withDefaults(data);
     st.update.run({ ...c, id, sort_name: sortName(c), by, at: now() });
+    if (before && addrKey(before) !== addrKey(c)) st.resetGeo.run(id);
     if (tags) setTags(id, tags);
   }),
 
@@ -222,6 +251,7 @@ const q = {
     const next = { ...cur };
     for (const f of FIELDS) if (!String(cur[f] || '').trim() && data[f]) next[f] = data[f];
     st.update.run({ ...withDefaults(next), id, sort_name: sortName(next), by, at: now() });
+    if (addrKey(cur) !== addrKey(next)) st.resetGeo.run(id);
     setTags(id, [...new Set([...cur.tags, ...(tags || [])])]);
   }),
 
@@ -250,12 +280,54 @@ const q = {
     return r ? { ...r, payload: JSON.parse(r.payload) } : null;
   },
   dropImport: (id) => st.dropImport.run(id),
+
+  // --- map ---
+  nextToGeocode() {
+    st.noAddrGeo.run();
+    return st.nextGeo.get() || null;
+  },
+  setGeo(id, key, r) {
+    const cur = st.contact.get(id);
+    if (!cur || addrKey(cur) !== key) return; // address changed while we were looking it up
+    st.setGeo.run(r.lat ?? null, r.lng ?? null, r.status, now(), id);
+  },
+  geoCounts: () => Object.fromEntries(st.geoCounts.all().map((r) => [r.s || 'waiting', r.n])),
+  mapRows: () => st.mapRows.all(),
+  retryFailedGeo: () => db.exec("UPDATE contacts SET geo_status = '' WHERE geo_status = 'fail'"),
+  origin() {
+    const line = q.setting('origin_address', '');
+    const lat = Number(q.setting('origin_lat', ''));
+    const lng = Number(q.setting('origin_lng', ''));
+    return { line, status: q.setting('origin_status', ''), ...(line && q.setting('origin_lat', '') !== '' ? { lat, lng } : {}) };
+  },
+  setOrigin(line) {
+    q.setSetting('origin_address', line);
+    q.setSetting('origin_status', line ? '' : 'fail');
+    q.setSetting('origin_lat', ''); q.setSetting('origin_lng', '');
+  },
+  originNeedingGeocode() {
+    const o = q.origin();
+    return o.line && o.status === '' ? { line: o.line } : null;
+  },
+  setOriginGeo(r) {
+    q.setSetting('origin_status', r.status);
+    q.setSetting('origin_lat', r.lat ?? ''); q.setSetting('origin_lng', r.lng ?? '');
+  },
+
+  // --- holiday cards and birthdays ---
+  sentMap: (season) => new Map(st.sent.all(season).map((r) => [r.contact_id, r.sent_at])),
+  setSent(id, season, on, by) {
+    if (on) st.markSent.run(id, season, by, now());
+    else st.unmarkSent.run(id, season);
+  },
+  birthdays: () => st.allBirthdays.all(),
 };
 
 // --- backup, restore, purge ----------------------------------------------------
 
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
-const TABLES = ['users', 'contacts', 'tags', 'contact_tags', 'print_log', 'templates', 'settings'];
+const TABLES = ['users', 'contacts', 'tags', 'contact_tags', 'print_log', 'templates', 'settings', 'card_sent'];
+const OPTIONAL = new Set(['card_sent']); // not in v0.1 backups
 const stamp = () => new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
 
 async function backupTo(file) {
@@ -280,7 +352,7 @@ function validateBackup(file) {
   if (head.toString('latin1') !== 'SQLite format 3\0') throw new Error("That file isn't a Rolli backup.");
   const check = new Database(file, { readonly: true, fileMustExist: true });
   try {
-    for (const t of TABLES) check.prepare(`SELECT * FROM ${t} LIMIT 1`).all();
+    for (const t of TABLES) if (!OPTIONAL.has(t)) check.prepare(`SELECT * FROM ${t} LIMIT 1`).all();
     return { contacts: check.prepare('SELECT COUNT(*) AS n FROM contacts').get().n };
   } catch {
     throw new Error("That file isn't a Rolli backup.");
@@ -290,7 +362,7 @@ function validateBackup(file) {
 }
 
 function wipe(includeUsers) {
-  for (const t of ['print_log', 'contact_tags', 'contacts', 'tags', 'imports']) db.exec(`DELETE FROM ${t}`);
+  for (const t of ['card_sent', 'print_log', 'contact_tags', 'contacts', 'tags', 'imports']) db.exec(`DELETE FROM ${t}`);
   if (includeUsers) for (const t of ['templates', 'settings', 'users']) db.exec(`DELETE FROM ${t}`);
 }
 
@@ -304,6 +376,7 @@ async function restoreFrom(file) {
       for (const t of TABLES) {
         const cols = db.prepare(`PRAGMA main.table_info(${t})`).all().map((c) => c.name);
         const have = new Set(db.prepare(`PRAGMA r.table_info(${t})`).all().map((c) => c.name));
+        if (!have.size) continue;
         const use = cols.filter((c) => have.has(c)).join(', ');
         db.exec(`INSERT INTO main.${t} (${use}) SELECT ${use} FROM r.${t}`);
       }

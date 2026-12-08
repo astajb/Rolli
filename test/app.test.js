@@ -136,3 +136,47 @@ test('backup downloads a real SQLite file', async () => {
   const buf = Buffer.from(await r.arrayBuffer());
   assert.equal(buf.subarray(0, 15).toString(), 'SQLite format 3');
 });
+
+test('v0.2: map data, rolodex, card sent, dark mode', async () => {
+  const { q } = require('../src/db');
+  q.setOrigin('Holbrook, NY 11741');
+  q.setOriginGeo({ lat: 40.812, lng: -73.078, status: 'ok' });
+  for (const c of q.mapRows()) {
+    if (c.display_name === 'Frank Aiello') q.setGeo(c.id, ['22 Larch Rd', 'Sayville', 'NY', '11782', ''].join('|').toLowerCase(), { lat: 40.736, lng: -73.082, status: 'ok' });
+    if (c.display_name === 'Lucia Greco') q.setGeo(c.id, ['Via Roma 31', 'Agrigento', 'AG', '92100', 'Italy'].join('|').toLowerCase(), { lat: 37.31, lng: 13.58, status: 'ok' });
+  }
+  const page = await (await req('GET', '/map')).text();
+  const data = JSON.parse(page.match(/<script type="application\/json" id="mapdata">(.*?)<\/script>/s)[1]);
+  assert.equal(data.origin.line, 'Holbrook, NY 11741');
+  const aiello = data.contacts.find((c) => c.name === 'Frank Aiello');
+  assert.equal(aiello.est.usps.max, 2);
+  assert.equal(aiello.est.ups.max, 1);
+  const greco = data.contacts.find((c) => c.name === 'Lucia Greco');
+  assert.equal(greco.intl, true);
+  assert.equal(greco.est.ups, null);
+
+  assert.match(await (await req('GET', '/rolodex')).text(), /Allow 2 days for cards/);
+  // A changed address goes back to the map queue.
+  const id = aiello.id;
+  const before = q.contact(id);
+  await req('POST', `/c/${id}`, form({ ...before, tags: before.tags.join(', '), address_1: '23 Larch Rd' }));
+  assert.equal(q.contact(id).geo_status, '');
+
+  const rolo = await (await req('GET', `/rolodex?c=${id}`)).text();
+  assert.match(rolo, /class="icard"/);
+  assert.match(rolo, /Frank Aiello/);
+  assert.match(rolo, /Holiday cards \d{4}/);
+  await req('POST', `/sent/${id}`, form({ on: '1', next: '/rolodex' }));
+  assert.match(await (await req('GET', `/rolodex?c=${id}`)).text(), /class="stamp-sent"/);
+  await req('POST', `/sent/${id}`, form({ on: '0', next: '/rolodex' }));
+  assert.doesNotMatch(await (await req('GET', `/rolodex?c=${id}`)).text(), /class="stamp-sent"/);
+
+  const found = await req('GET', '/rolodex?q=greco');
+  assert.match(found.headers.get('location'), /^\/rolodex\?c=\d+$/);
+
+  const dark = await (await fetch(base + '/', { headers: { cookie: `${cookie}; rolli_theme=dark` } })).text();
+  assert.match(dark, /data-theme="dark"/);
+  for (const f of ['/vendor/leaflet/leaflet.js', '/fonts/fraunces-latin-700-normal.woff2', '/fonts/courier-prime-latin-400-normal.woff2', '/map.js']) {
+    assert.equal((await req('GET', f)).status, 200, f);
+  }
+});

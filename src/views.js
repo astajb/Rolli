@@ -28,12 +28,12 @@ function addressLines(c, { name = true } = {}) {
 }
 const hasAddress = (c) => Boolean(c.address_1 && (c.city || c.postal_code));
 
-function layout({ title, user, body, page = '', head = '' }) {
+function layout({ title, user, body, page = '', head = '', theme = 'light' }) {
   return `<!doctype html>
-<html lang="en"><head>
+<html lang="en" data-theme="${theme === 'dark' ? 'dark' : 'light'}"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="${theme === 'dark' ? '#14171C' : '#ffffff'}">
 <title>${esc(title ? `${title} · Rolli` : 'Rolli')}</title>
 <link rel="stylesheet" href="/style.css?v=${V}">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -42,6 +42,21 @@ ${head}
 ${body}
 <script src="/app.js?v=${V}" defer></script>
 </body></html>`;
+}
+
+const MOON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+const SUN = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+
+function viewTabs(active) {
+  const t = (href, id, label) => `<a href="${href}"${active === id ? ' aria-current="page" class="on"' : ''}>${label}</a>`;
+  return `<nav class="views" aria-label="Views">${t('/', 'list', 'List')}${t('/rolodex', 'rolodex', 'Rolodex')}${t('/map', 'map', 'Map')}</nav>`;
+}
+
+function themeToggle(next) {
+  return `<form method="post" action="/theme" class="themeform">
+    <input type="hidden" name="next" value="${esc(next || '/')}">
+    <button class="iconbtn themebtn" data-theme-toggle aria-label="Switch between light and dark mode"><span class="when-light">${MOON}</span><span class="when-dark">${SUN}</span></button>
+  </form>`;
 }
 
 function userChip(user, next = '') {
@@ -132,6 +147,7 @@ function home({ user, contacts, total, tags, search, tag, current, flash, selfUr
     body: `
 <header class="top">
   <a class="brand" href="/">${ICON.logo}Rolli</a>
+  ${viewTabs('list')}
   <form class="search" action="/" role="search">
     ${ICON.search}
     <label class="sr" for="q">Search contacts</label>
@@ -143,6 +159,7 @@ function home({ user, contacts, total, tags, search, tag, current, flash, selfUr
     <button class="btn ghost" form="sel" formaction="/envelopes" data-sel-label="Print envelopes" aria-label="Print envelopes">${ICON.env}<span>Print envelopes</span></button>
     <button class="btn ghost" form="sel" formaction="/merge" data-sel-label="Mail merge" aria-label="Mail merge">${ICON.letter}<span>Mail merge</span></button>
     <a class="btn" href="/c/new">+ Add contact</a>
+    ${themeToggle(selfUrl)}
     ${userChip(user, selfUrl)}
   </div>
 </header>
@@ -182,6 +199,7 @@ function contactDetail(c, keep) {
     </div>
     <div class="row">
       <a class="btn ghost" href="/c/${c.id}/edit">Edit</a>
+      <a class="btn ghost" href="/map?c=${c.id}">Map</a>
       <a class="btn dark" href="/envelopes?ids=${c.id}">Print this envelope</a>
     </div>
   </div>
@@ -502,12 +520,170 @@ function dataPage({ user, count, flash }) {
   });
 }
 
+
+// --- rolodex --------------------------------------------------------------------------
+
+const MONTH_SHORT = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+function rolodex({ user, card, prevId, nextId, pos, count, letters, season, cardTag, checklist, sentCount, birthdays, sentAt, selfUrl, mailHint }) {
+  const tabs = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((L) => {
+    const id = letters.get(L);
+    const on = card && card.sort_letter === L;
+    return id ? `<a class="ltab${on ? ' on' : ''}" href="/rolodex?c=${id}"${on ? ' aria-current="true"' : ''}>${L}</a>` : `<span class="ltab off" aria-hidden="true">${L}</span>`;
+  }).join('');
+  const lines = card ? addressLines(card) : [];
+  const cardHtml = card ? `
+    <div class="deck" data-prev="${prevId}" data-next="${nextId}">
+      <div class="behind b2"><span class="btab">${esc(letters.nextLetter2 || '')}</span></div>
+      <div class="behind b1"><span class="btab">${esc(letters.nextLetter1 || '')}</span></div>
+      <article class="icard" aria-label="${esc(card.display_name)}">
+        <span class="ftab">${esc(card.sort_letter)}</span>
+        <div class="icard-head">
+          <div>
+            <h1>${esc(card.display_name)}</h1>
+            <div class="icard-tags">${card.tags.map(esc).join(' · ') || '&nbsp;'}</div>
+          </div>
+          ${sentAt ? `<div class="stamp-sent">Card sent<br>${esc(fmt({ month: 'short', day: 'numeric' })(sentAt))}</div>` : ''}
+        </div>
+        <div class="icard-body">
+          <div class="typed">${hasAddress(card) ? lines.map(esc).join('<br>') : `${esc(lines[0] || '')}<br><span class="warn">No mailing address</span>`}</div>
+          <div class="typed">
+            ${card.phone ? `<div>☎ <a href="tel:${esc(card.phone.replace(/[^\d+]/g, ''))}">${esc(card.phone)}</a></div>` : ''}
+            ${card.email ? `<div>✉ <a href="mailto:${esc(card.email)}">${esc(card.email)}</a></div>` : ''}
+            ${card.birthday ? `<div>✦ Birthday ${esc(card.birthday)}</div>` : ''}
+          </div>
+        </div>
+        ${card.notes ? `<p class="typed note">${esc(card.notes)}</p>` : ''}
+        <div class="icard-actions">
+          <form method="post" action="/sent/${card.id}" data-sent-form>
+            <input type="hidden" name="next" value="${esc(selfUrl)}">
+            <input type="hidden" name="on" value="${sentAt ? '0' : '1'}">
+            <button class="btn small ${sentAt ? 'ghost' : ''}">${sentAt ? `Undo card sent` : `Mark ${season} card sent`}</button>
+          </form>
+          <a class="btn small ghost" href="/c/${card.id}/edit">Edit</a>
+          <a class="btn small ghost" href="/envelopes?ids=${card.id}">Envelope</a>
+          <a class="btn small ghost" href="/map?c=${card.id}">On the map</a>
+        </div>
+      </article>
+    </div>
+    <div class="flip">
+      <a class="iconbtn round" href="/rolodex?c=${prevId}" aria-label="Previous card" data-key="ArrowLeft">${ICON.prev}</a>
+      <span class="muted">Card ${pos} of ${count}</span>
+      <a class="iconbtn round flipx" href="/rolodex?c=${nextId}" aria-label="Next card" data-key="ArrowRight">${ICON.prev}</a>
+    </div>
+    <nav class="ltabs" aria-label="Jump to letter">${tabs}</nav>
+    <p class="muted small">Flip with the arrow keys or by swiping on your phone.</p>`
+    : `<div class="empty-detail"><p><b>No contacts yet.</b></p><p><a class="btn" href="/import">Import a file</a></p></div>`;
+
+  const pct = checklist.length ? Math.round((sentCount / checklist.length) * 100) : 0;
+  return layout({
+    title: card ? `${card.display_name} · Rolodex` : 'Rolodex',
+    page: 'paper rolo',
+    body: `
+<header class="top">
+  <a class="brand" href="/">${ICON.logo}Rolli</a>
+  ${viewTabs('rolodex')}
+  <form class="search" action="/rolodex" role="search">
+    ${ICON.search}<label class="sr" for="rq">Find a card</label>
+    <input id="rq" type="search" name="q" placeholder="Type a name to flip to it">
+  </form>
+  <div class="row actions">${themeToggle(selfUrl)}${userChip(user, selfUrl)}</div>
+</header>
+<div class="roloshell">
+  <main class="rolomain">${cardHtml}</main>
+  <aside class="roloside">
+    <section>
+      <div class="row between"><h2 class="serif">${esc(cardTag)} ${season}</h2><span class="muted small">${sentCount} of ${checklist.length} sent</span></div>
+      <div class="bar"><span style="width:${pct}%"></span></div>
+      ${checklist.length ? `<div class="checklist">${checklist.map((c) => `
+        <form method="post" action="/sent/${c.id}" class="checkrow" data-sent-form>
+          <input type="hidden" name="next" value="${esc(selfUrl)}">
+          <input type="hidden" name="on" value="${c.sent ? '0' : '1'}">
+          <button class="checkbtn${c.sent ? ' done' : ''}" aria-pressed="${c.sent ? 'true' : 'false'}"><span class="box" aria-hidden="true">${c.sent ? '✓' : ''}</span><span class="cn">${esc(c.display_name)}</span></button>
+          <a class="muted small" href="/rolodex?c=${c.id}">${c.sent ? esc(fmt({ month: 'short', day: 'numeric' })(c.sent)) : 'not yet'}</a>
+        </form>`).join('')}</div>
+      ${checklist.length - sentCount ? `<a class="small strong" href="/envelopes?${checklist.filter((c) => !c.sent).map((c) => `ids=${c.id}`).join('&')}">Print envelopes for the ${checklist.length - sentCount} not sent →</a>` : '<p class="small strong">Everyone has a card. Nice work.</p>'}`
+      : `<p class="muted small">Tag contacts <b>${esc(cardTag)}</b> to build this list.</p>`}
+    </section>
+    <section>
+      <h2 class="serif">Birthdays coming up</h2>
+      ${birthdays.length ? birthdays.map((b) => `
+        <a class="bday" href="/rolodex?c=${b.contact.id}">
+          <span class="cal"><small>${MONTH_SHORT[b.date.getMonth()]}</small>${b.date.getDate()}</span>
+          <b>${esc(b.contact.display_name)}</b>
+          <span class="muted small">${b.days === 0 ? 'today' : b.days === 1 ? 'tomorrow' : `in ${b.days} days`}</span>
+        </a>`).join('') : '<p class="muted small">No birthdays in the next 60 days. Add them on each contact.</p>'}
+    </section>
+    ${mailHint ? `<a class="maplink" href="/map"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/></svg><span><b>${esc(mailHint.title)}</b><small>${esc(mailHint.sub)}</small></span></a>` : ''}
+  </aside>
+</div>`,
+  });
+}
+
+// --- map ------------------------------------------------------------------------------
+
+function mapPage({ user, origin, carriers, data, counts, selfUrl, focus }) {
+  const waiting = counts.waiting || 0;
+  const failed = counts.fail || 0;
+  return layout({
+    title: 'Map',
+    page: 'mapview',
+    head: '<link rel="stylesheet" href="/vendor/leaflet/leaflet.css">',
+    body: `
+<header class="top">
+  <a class="brand" href="/">${ICON.logo}Rolli</a>
+  ${viewTabs('map')}
+  <div class="row actions">${themeToggle(selfUrl)}${userChip(user, selfUrl)}</div>
+</header>
+<div class="mapshell">
+  <aside class="mapside">
+    <section class="stack">
+      <span class="label">Shipping from</span>
+      <form method="post" action="/origin" class="origin">
+        <label class="sr" for="origin">Your address or town</label>
+        <input id="origin" name="origin" value="${esc(origin.line)}" placeholder="Street, town, state ZIP" maxlength="200" required>
+        <button class="btn small">${origin.line ? 'Change' : 'Set'}</button>
+      </form>
+      <span class="small ${origin.status === 'fail' ? 'warn' : 'muted'}">${!origin.line ? 'Add where you mail from to see shipping times.' : origin.status === '' ? 'Finding it on the map…' : origin.status === 'fail' ? "Couldn't find that address. Try town, state and ZIP." : 'Found on the map.'}</span>
+    </section>
+    <fieldset class="layers">
+      <legend class="label">Map layer</legend>
+      ${carriers.map((k, i) => `<label class="layer"><input type="radio" name="layer" value="${k.id}"${i === 0 ? ' checked' : ''}><span class="sw sw-${k.id}"></span><span class="grow">${esc(k.name)}</span><small class="muted">${esc(k.what)}</small></label>`).join('')}
+      <label class="layer"><input type="radio" name="layer" value="none"><span class="sw sw-none"></span><span class="grow">Just the contacts</span></label>
+    </fieldset>
+    <section class="planner">
+      <span class="label">Mail-by planner</span>
+      <label class="f">Needs to arrive by<input type="date" id="arrive"></label>
+      <p id="mailby-text" class="small">Send by</p>
+      <b id="mailby" class="big serif">—</b>
+      <span id="mailby-note" class="muted small"></span>
+    </section>
+    <section class="legend">
+      <span class="muted small">Days in transit</span>
+      <div class="ramp"><span class="d1">1</span><span class="d2">2</span><span class="d3">3</span><span class="d4">4–5</span><span class="d6">6+</span></div>
+      <span class="muted small">Estimates from distance and each carrier's published service maps. Not a guarantee.</span>
+      ${waiting ? `<span class="small">Placing ${waiting} more address${waiting === 1 ? '' : 'es'} on the map…</span>` : ''}
+      ${failed ? `<form method="post" action="/map/retry" class="small">${failed} couldn't be found. <button class="link small">Try again</button> or fix them in the list.</form>` : ''}
+    </section>
+  </aside>
+  <main class="mapmain">
+    <div id="map" aria-label="Map of contacts"></div>
+    <div id="mapcard" class="mapcard" hidden></div>
+    <noscript><p class="pad">The map needs JavaScript.</p></noscript>
+  </main>
+</div>
+<script type="application/json" id="mapdata">${json({ origin: origin.lat != null ? origin : null, carriers, contacts: data, focus })}</script>
+<script src="/vendor/leaflet/leaflet.js"></script>
+<script src="/map.js?v=${V}" defer></script>`,
+  });
+}
+
 const notFound = ({ user }) => layout({
   title: 'Not found', page: 'page',
   body: `<main class="wrap">${subHeader({ title: 'Not found', sub: 'That contact may have been deleted.', user })}</main>`,
 });
 
 module.exports = {
-  esc, who, home, contactForm, envelopes, merge, importPage, importPreview, dataPage, notFound,
+  esc, who, home, contactForm, envelopes, merge, importPage, importPreview, dataPage, notFound, rolodex, mapPage,
   addressLines, hasAddress, SIZES, FONTS,
 };
