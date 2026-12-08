@@ -1,3 +1,4 @@
+const N = require('../public/names.js');
 const TZ = process.env.TZ || undefined;
 const V = Date.now().toString(36);
 
@@ -44,6 +45,7 @@ ${body}
 </body></html>`;
 }
 
+const COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
 const MOON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
 const SUN = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
 
@@ -194,7 +196,7 @@ function contactDetail(c, keep) {
   <a class="back only-narrow" href="${esc(keep({ c: null }))}">← All contacts</a>
   <div class="dhead">
     <div>
-      <h1>${esc(c.display_name)}</h1>
+      <h1 id="dname">${esc(c.display_name)}</h1>
       <div class="chips">${c.tags.map((t) => `<a class="pill" href="/?tag=${encodeURIComponent(t)}">${esc(t)}</a>`).join('')}</div>
     </div>
     <div class="row">
@@ -204,14 +206,31 @@ function contactDetail(c, keep) {
     </div>
   </div>
   <div class="cards">
-    <div class="card wide">
-      <div><span class="label">Envelope address</span>
-      <div class="addr">${hasAddress(c) ? lines.map(esc).join('<br>') : `${esc(lines[0])}<br><span class="warn">No mailing address yet</span>`}</div></div>
-      <div class="muted small">${last ? `Last printed ${esc(fmtMonth(last.printed_at))}` : 'Never printed'}</div>
+    <div class="card wide envcard" data-id="${c.id}">
+      <div class="envhead">
+        <span class="label">Envelope address</span>
+        ${c.kind === 'couple' || c.envelope_own ? `<div class="seg stylechips" role="radiogroup" aria-label="How to write the names">
+          ${(c.kind === 'couple' ? Object.entries(N.STYLES) : []).map(([k, l]) => [k, l.replace(', both names', '').replace('Both first names', 'Both names').replace('Whole family', 'Family')])
+            .concat(c.envelope_own ? [['own', 'Your own']] : [])
+            .map(([k, l]) => `<form method="post" action="/c/${c.id}/style"><input type="hidden" name="style" value="${k}"><button role="radio" aria-checked="${(c.envelope_custom ? 'own' : c.couple_style) === k}" data-style="${k}"${(c.envelope_custom ? 'own' : c.couple_style) === k ? ' class="on"' : ''}>${esc(l)}</button></form>`).join('')}
+        </div>` : ''}
+      </div>
+      <div class="envbody">
+        <div class="addr">
+          <div class="nameline"><span id="envline">${esc(lines[0] || '')}</span>
+            <button type="button" class="copybtn" data-copy="name" aria-label="Copy the name line">${COPY}<span>Copy</span></button></div>
+          <div id="envrest">${hasAddress(c) ? lines.slice(1).map(esc).join('<br>') : '<span class="warn">No mailing address yet</span>'}</div>
+        </div>
+        <div class="envside">
+          ${hasAddress(c) ? `<button type="button" class="copybtn big" data-copy="all">${COPY}<span>Copy whole address</span></button>` : ''}
+          <span class="muted small">${last ? `Last printed ${esc(fmtMonth(last.printed_at))}` : 'Never printed'}</span>
+        </div>
+      </div>
+      <p class="muted small envnote" id="envnote" hidden></p>
     </div>
     <div class="card">
       ${[['Mobile', c.phone, 'tel'], ['Landline', c.landline, 'tel'], ['Fax', c.fax, ''], ['Email', c.email, 'mail'], ['Birthday', c.birthday, ''], ['Greeting', c.greeting ? `Dear ${c.greeting},` : '', '']].filter(([k, v]) => v || ['Mobile', 'Email'].includes(k)).map(([k, v, link]) => `
-        <div class="kv"><span class="label">${k}</span><span>${v ? (link === 'mail' ? `<a href="mailto:${esc(v)}">${esc(v)}</a>` : link === 'tel' ? `<a href="tel:${esc(v.replace(/[^\d+]/g, ''))}">${esc(v)}</a>` : esc(v)) : '<span class="muted">—</span>'}</span></div>`).join('')}
+        <div class="kv"><span class="label">${k}</span><span${k === 'Greeting' ? ' id="greetline"' : ''}>${v ? (link === 'mail' ? `<a href="mailto:${esc(v)}">${esc(v)}</a>` : link === 'tel' ? `<a href="tel:${esc(v.replace(/[^\d+]/g, ''))}">${esc(v)}</a>` : esc(v)) : '<span class="muted">—</span>'}</span></div>`).join('')}
     </div>
     <div class="card">
       <span class="label">Notes</span>
@@ -224,8 +243,6 @@ function contactDetail(c, keep) {
 }
 
 // --- add / edit ---------------------------------------------------------------------
-
-const N = require('../public/names.js');
 
 const GUIDE = [
   ['Any man', 'Mr.', 'Married or not.'],

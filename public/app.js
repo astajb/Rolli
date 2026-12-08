@@ -39,6 +39,52 @@
     });
   }
 
+  // --- contact card: switch style, copy the name or the whole address --------------------------
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    // Plain http:// on the home network has no clipboard API; this older way still works there.
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch {}
+    ta.remove();
+    return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'));
+  }
+  const envcard = $('.envcard');
+  if (envcard) {
+    const note = $('#envnote');
+    const LABEL = { trad: 'Traditional', formal: 'Ultra formal', both: 'Both names', casual: 'Casual', family: 'Family', own: 'Your own wording' };
+    $$('.copybtn', envcard).forEach((b) => b.addEventListener('click', async () => {
+      const name = $('#envline').innerText.trim();
+      const text = b.dataset.copy === 'all' ? [name, ...$('#envrest').innerText.split('\n').map((l) => l.trim()).filter(Boolean)].join('\n') : name;
+      const span = $('span', b);
+      const was = span.textContent;
+      try {
+        await copyText(text);
+        b.classList.add('done'); span.textContent = b.dataset.copy === 'all' ? 'Address copied' : 'Copied';
+      } catch {
+        span.textContent = 'Press Ctrl+C';
+        const r = document.createRange(); r.selectNodeContents($('#envline')); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+      }
+      setTimeout(() => { b.classList.remove('done'); span.textContent = was; }, 1800);
+    }));
+    $$('.stylechips form', envcard).forEach((f) => f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const style = f.elements.style.value;
+      const res = await fetch(f.action, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ style }) });
+      if (res.status === 401) { location.href = `/who?next=${encodeURIComponent(location.pathname + location.search)}`; return; }
+      if (!res.ok) return;
+      const d = await res.json();
+      $('#envline').textContent = d.lines[0] || d.envelope;
+      const g = $('#greetline'); if (g) g.textContent = d.greeting ? `Dear ${d.greeting},` : '—';
+      const h = $('#dname'); if (h) h.textContent = d.display;
+      $$('.stylechips button', envcard).forEach((b) => { const on = b.dataset.style === d.style; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); });
+      note.hidden = false;
+      note.textContent = d.style === 'own' ? 'Back to your own wording.' : `${LABEL[d.style]} is now this contact's style for envelopes, mail merge and exports.`;
+    }));
+  }
+
   // --- contact form: kind, title suggestions, live envelope preview ---------------------------
   const cform = $('#cform');
   if (cform && window.RolliNames) {

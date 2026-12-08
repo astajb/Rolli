@@ -97,6 +97,8 @@ const NAME_COLS = [
   ['p2_last', "TEXT NOT NULL DEFAULT ''"], ['p2_suffix', "TEXT NOT NULL DEFAULT ''"],
   ['envelope_custom', 'INTEGER NOT NULL DEFAULT 0'], ['greeting_custom', 'INTEGER NOT NULL DEFAULT 0'],
   ['landline', "TEXT NOT NULL DEFAULT ''"], ['fax', "TEXT NOT NULL DEFAULT ''"],
+  // v0.4.0: a hand-written envelope line is kept here, so switching styles never loses it.
+  ['envelope_own', "TEXT NOT NULL DEFAULT ''"],
 ];
 const hadNames = db.prepare('PRAGMA table_info(contacts)').all().some((c) => c.name === 'kind');
 for (const [col, def] of NAME_COLS) {
@@ -107,7 +109,7 @@ const now = () => new Date().toISOString();
 const ADDR = ['address_1', 'city', 'region', 'postal_code', 'country'];
 const addrKey = (c) => ADDR.map((f) => String(c[f] || '').trim().toLowerCase()).join('|');
 
-const PARTS = NAME_COLS.map(([c]) => c).filter((c) => !['envelope_custom', 'greeting_custom', 'landline', 'fax'].includes(c));
+const PARTS = NAME_COLS.map(([c]) => c).filter((c) => !['envelope_custom', 'greeting_custom', 'landline', 'fax', 'envelope_own'].includes(c));
 const FIELDS = [
   'display_name', 'envelope_name', 'greeting', 'address_1', 'address_2', 'city', 'region',
   'postal_code', 'country', 'phone', 'landline', 'fax', 'email', 'birthday', 'notes',
@@ -127,6 +129,31 @@ function sortName(c) {
   return `${last} ${c.display_name}`.toLowerCase();
 }
 
+// A contact whose name parts have no last name, but whose hand-written envelope line does
+// ("Mr. & Mrs. Aaron Schiavoni"): take the last name, and Mr./Mrs. for a couple, from that line.
+function fillFromEnvelope(out, env) {
+  const line = String(env || '').trim();
+  if (!line || out.kind === 'family' || out.p1_last || out.p2_last) return;
+  const fam = line.match(/^the\s+(.+?)\s+family$/i);
+  const words = line.replace(/,?\s+(jr\.?|sr\.?|ii|iii|iv|esq\.?)$/i, '').split(/\s+/);
+  const last = fam ? fam[1] : words.length > 1 ? words[words.length - 1].replace(/[^\p{L}'-]/gu, '') : '';
+  if (!last || /^(mr|mrs|ms|miss|dr)$/i.test(last)) return;
+  out.p1_last = last;
+  if (out.kind === 'couple') {
+    out.p2_last = last;
+    const m = line.match(/^mr\.?\s+(?:&|and)\s+mrs\.?\s+(\S+)/i);
+    if (m) {
+      const his = m[1].toLowerCase();
+      for (const [a, b] of [[1, 2], [2, 1]]) {
+        if (out[`p${a}_first`].toLowerCase() === his) {
+          if (!out[`p${a}_title`]) out[`p${a}_title`] = 'Mr.';
+          if (!out[`p${b}_title`]) out[`p${b}_title`] = 'Mrs.';
+        }
+      }
+    }
+  }
+}
+
 // Fill in what a person didn't type. The display name, envelope line and greeting are built from
 // the name parts, unless someone wrote their own envelope line or greeting.
 function withDefaults(c) {
@@ -139,6 +166,7 @@ function withDefaults(c) {
   }
   if (!KINDS.includes(out.kind)) out.kind = 'person';
   if (!N.STYLES[out.couple_style]) out.couple_style = 'formal';
+  fillFromEnvelope(out, out.envelope_name);
   if (!N.MARITAL[out.p1_marital]) out.p1_marital = '';
   for (const n of [1, 2]) {
     out[`p${n}_title`] = N.cleanTitle(out[`p${n}_title`]);
@@ -159,6 +187,7 @@ function withDefaults(c) {
   out.greeting_custom = greetCustom ? 1 : 0;
   if (!envCustom) out.envelope_name = autoEnv;
   if (!greetCustom) out.greeting = autoGreet;
+  out.envelope_own = envCustom ? out.envelope_name : String(c.envelope_own || '').trim();
   return out;
 }
 
@@ -195,6 +224,8 @@ if (!hadNames) {
   })();
 }
 
+db.exec("UPDATE contacts SET envelope_own = envelope_name WHERE envelope_custom = 1 AND envelope_own = ''");
+
 if (!db.prepare('SELECT 1 FROM templates LIMIT 1').get()) {
   db.prepare('INSERT INTO templates (name, kind, body, updated_at) VALUES (?, ?, ?, ?)').run(
     'Holiday letter', 'letter',
@@ -219,9 +250,9 @@ const st = {
   tagId: db.prepare('INSERT INTO tags (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET name = name RETURNING id'),
   clearTags: db.prepare('DELETE FROM contact_tags WHERE contact_id = ?'),
   addTag: db.prepare('INSERT OR IGNORE INTO contact_tags (contact_id, tag_id) VALUES (?, ?)'),
-  insert: db.prepare(`INSERT INTO contacts (${FIELDS.join(', ')}, sort_name, created_by, created_at, updated_by, updated_at)
-    VALUES (${FIELDS.map((f) => '@' + f).join(', ')}, @sort_name, @by, @at, @by, @at)`),
-  update: db.prepare(`UPDATE contacts SET ${FIELDS.map((f) => `${f} = @${f}`).join(', ')},
+  insert: db.prepare(`INSERT INTO contacts (${FIELDS.join(', ')}, envelope_own, sort_name, created_by, created_at, updated_by, updated_at)
+    VALUES (${FIELDS.map((f) => '@' + f).join(', ')}, @envelope_own, @sort_name, @by, @at, @by, @at)`),
+  update: db.prepare(`UPDATE contacts SET ${FIELDS.map((f) => `${f} = @${f}`).join(', ')}, envelope_own = @envelope_own,
     sort_name = @sort_name, updated_by = @by, updated_at = @at WHERE id = @id`),
   remove: db.prepare('DELETE FROM contacts WHERE id = ?'),
   all: db.prepare('SELECT * FROM contacts'),
@@ -316,7 +347,7 @@ const q = {
 
   update: db.transaction((id, data, tags, by) => {
     const before = st.contact.get(id);
-    const c = withDefaults(data);
+    const c = withDefaults({ envelope_own: before ? before.envelope_own : '', ...data });
     st.update.run({ ...c, id, sort_name: sortName(c), by, at: now() });
     if (before && addrKey(before) !== addrKey(c)) st.resetGeo.run(id);
     if (tags) setTags(id, tags);
@@ -329,12 +360,28 @@ const q = {
     const next = { ...cur };
     const SAFE = FIELDS.filter((f) => !PARTS.includes(f) && !['display_name', 'envelope_name', 'greeting', 'envelope_custom', 'greeting_custom'].includes(f));
     for (const f of SAFE) if (!String(cur[f] || '').trim() && data[f]) next[f] = data[f];
-    st.update.run({ ...withDefaults(next), id, sort_name: sortName(next), by, at: now() });
+    const merged = withDefaults({ ...next, envelope_custom: cur.envelope_custom, greeting_custom: cur.greeting_custom });
+    st.update.run({ ...merged, id, sort_name: sortName(merged), by, at: now() });
     if (addrKey(cur) !== addrKey(next)) st.resetGeo.run(id);
     setTags(id, [...new Set([...cur.tags, ...(tags || [])])]);
   }),
 
   remove: (id) => st.remove.run(id),
+
+  // Switch how the names are written, from the contact card. 'own' brings back the hand-written line.
+  setStyle(id, style, by) {
+    const cur = q.contact(id);
+    if (!cur) return null;
+    if (style === 'own') {
+      if (!cur.envelope_own) return cur;
+      // The greeting follows the wording: "The Lopez Family" -> family; anything else -> first names.
+      const style2 = /^the\s.+\sfamily$/i.test(cur.envelope_own) ? 'family' : cur.couple_style === 'family' || cur.couple_style === 'trad' ? 'casual' : cur.couple_style;
+      q.update(id, { ...cur, couple_style: style2, envelope_custom: '1', envelope_name: cur.envelope_own }, null, by);
+    } else if (N.STYLES[style]) {
+      q.update(id, { ...cur, couple_style: style, envelope_custom: '0' }, null, by);
+    }
+    return q.contact(id);
+  },
 
   logPrint: db.transaction((ids, kind, by) => {
     const at = now();
@@ -401,6 +448,15 @@ const q = {
   },
   birthdays: () => st.allBirthdays.all(),
 };
+
+// Name parts with no last name but a hand-written envelope line that has one (contacts from v0.2).
+{
+  const rows = db.prepare(`SELECT * FROM contacts WHERE kind != 'family' AND p1_last = '' AND p2_last = '' AND envelope_custom = 1`).all();
+  for (const r of rows) {
+    const c = withDefaults({ ...r });
+    if (c.p1_last) st.update.run({ ...c, id: r.id, sort_name: sortName(c), by: r.updated_by, at: r.updated_at });
+  }
+}
 
 // --- backup, restore, purge ----------------------------------------------------
 

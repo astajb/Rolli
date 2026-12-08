@@ -25,6 +25,8 @@ async function req(method, url, body, headers = {}) {
   return res;
 }
 const form = (o) => new URLSearchParams(o);
+const envline = (html) => ((html.match(/id="envline">([^<]*)</) || [])[1] || '').replace(/&amp;/g, '&');
+const envrest = (html) => ((html.match(/id="envrest">(.*?)<\/div>/s) || [])[1] || '');
 const fx = (name) => fs.readFileSync(path.join(__dirname, 'fixtures', name));
 
 async function upload(name, buf, type = 'text/csv') {
@@ -123,10 +125,11 @@ test('add, edit and delete a contact by hand', async () => {
   assert.equal(r.status, 302);
   const id = r.headers.get('location').match(/c=(\d+)/)[1];
   const page = await (await req('GET', `/?c=${id}`)).text();
-  assert.match(page, /Kate and Tom Byrne<br>1 Elm St<br>Holbrook, NY 11741/);
+  assert.equal(envline(page), 'Kate and Tom Byrne');
+  assert.equal(envrest(page), '1 Elm St<br>Holbrook, NY 11741');
   assert.match(page, /Dear Kate and Tom,<\/span>/); // greeting filled in
   await req('POST', `/c/${id}`, form({ display_name: 'Kate & Tom Byrne', envelope_custom: '1', envelope_name: 'The Byrne Family', address_1: '1 Elm St', city: 'Holbrook', region: 'NY', postal_code: '11741', tags: 'Neighbors' }));
-  assert.match(await (await req('GET', `/?c=${id}`)).text(), /The Byrne Family/);
+  assert.equal(envline(await (await req('GET', `/?c=${id}`)).text()), 'The Byrne Family');
   assert.equal((await req('POST', `/c/${id}/delete`)).status, 302);
   assert.equal((await req('GET', `/?c=${id}`)).status, 200);
 });
@@ -138,20 +141,45 @@ test('v0.3: couple with titles, ultra formal style, landline and fax, own envelo
   const r = await req('POST', '/c', form(body));
   const id = r.headers.get('location').match(/c=(\d+)/)[1];
   let page = await (await req('GET', `/?c=${id}`)).text();
-  assert.match(page, /Mr\. Robert and Mrs\. Kathy Lopez<br>9 Oak St/);
+  assert.equal(envline(page), 'Mr. Robert and Mrs. Kathy Lopez');
   assert.match(page, /Robert &amp; Kathy Lopez/);
   assert.match(page, /555-3001/);
   assert.match(page, /555-3002/);
   await req('POST', `/c/${id}`, form({ ...body, couple_style: 'trad' }));
-  assert.match(await (await req('GET', `/?c=${id}`)).text(), /Mr\. and Mrs\. Robert Lopez<br>/);
+  assert.equal(envline(await (await req('GET', `/?c=${id}`)).text()), 'Mr. and Mrs. Robert Lopez');
   await req('POST', `/c/${id}`, form({ ...body, envelope_custom: '1', envelope_name: 'Mr. Robert and Kathy Lopez' }));
-  assert.match(await (await req('GET', `/?c=${id}`)).text(), /Mr\. Robert and Kathy Lopez<br>/);
+  assert.equal(envline(await (await req('GET', `/?c=${id}`)).text()), 'Mr. Robert and Kathy Lopez');
+  // Switch styles from the card; the hand-written line comes back under "Your own".
+  const sw = async (style) => (await req('POST', `/c/${id}/style`, JSON.stringify({ style }), { 'content-type': 'application/json', accept: 'application/json' })).json();
+  assert.equal((await sw('trad')).envelope, 'Mr. and Mrs. Robert Lopez');
+  assert.equal((await sw('casual')).greeting, 'Robert and Kathy');
+  assert.equal((await sw('family')).envelope, 'The Lopez Family');
+  const back = await sw('own');
+  assert.equal(back.envelope, 'Mr. Robert and Kathy Lopez');
+  assert.equal(back.style, 'own');
+  assert.match(await (await req('GET', `/?c=${id}`)).text(), /data-style="own" class="on"/);
   const formPage = await (await req('GET', `/c/${id}/edit`)).text();
   assert.match(formPage, /name="envelope_custom" value="1" id="envcustom" checked/);
   // One widowed woman: title stays as chosen, marital status is kept.
   const w = await req('POST', '/c', form({ kind: 'person', p1_title: 'Mrs.', p1_first: 'Rose', p1_last: 'Greco', p1_marital: 'widowed', address_1: '1 A St', city: 'Holbrook', region: 'NY', postal_code: '11741' }));
   const wid = w.headers.get('location').match(/c=(\d+)/)[1];
-  assert.match(await (await req('GET', `/?c=${wid}`)).text(), /Mrs\. Rose Greco<br>1 A St/);
+  assert.equal(envline(await (await req('GET', `/?c=${wid}`)).text()), 'Mrs. Rose Greco');
+});
+
+test('v0.4: a couple with no last name borrows it, and Mr./Mrs., from a hand-written line', async () => {
+  const { q } = require('../src/db');
+  const id = q.create({ kind: 'couple', p1_first: 'Bridget', p2_first: 'Aaron', envelope_custom: '1', envelope_name: 'Mr. & Mrs. Aaron Schiavoni', address_1: '1 Lowell Rd', city: 'Sayville', region: 'NY', postal_code: '11782' }, [], null);
+  const c = q.contact(id);
+  assert.equal(c.p1_last, 'Schiavoni');
+  assert.equal(c.p2_title, 'Mr.');
+  assert.equal(c.p1_title, 'Mrs.');
+  assert.equal(c.display_name, 'Bridget & Aaron Schiavoni');
+  assert.equal(c.envelope_name, 'Mr. & Mrs. Aaron Schiavoni');
+  assert.equal(q.setStyle(id, 'trad', null).envelope_name, 'Mr. and Mrs. Aaron Schiavoni');
+  assert.equal(q.setStyle(id, 'formal', null).envelope_name, 'Mr. Aaron and Mrs. Bridget Schiavoni');
+  const own = q.setStyle(id, 'own', null);
+  assert.equal(own.envelope_name, 'Mr. & Mrs. Aaron Schiavoni');
+  assert.equal(own.greeting, 'Aaron and Bridget');
 });
 
 test('backup downloads a real SQLite file', async () => {

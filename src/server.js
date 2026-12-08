@@ -182,6 +182,15 @@ app.post('/c/:id', needUser, (req, res) => {
   res.redirect(`/?c=${id}`);
 });
 
+app.post('/c/:id/style', needUser, (req, res) => {
+  const c = q.setStyle(Number(req.params.id), String(req.body.style || ''), req.user.id);
+  if (!c) return res.status(404).json({ error: 'Not found' });
+  if (req.is('json') || req.get('accept') === 'application/json') {
+    return res.json({ envelope: c.envelope_name, greeting: c.greeting, style: c.envelope_custom ? 'own' : c.couple_style, display: c.display_name, lines: v.addressLines(c) });
+  }
+  res.redirect(`/?c=${c.id}`);
+});
+
 app.post('/c/:id/delete', needUser, (req, res) => {
   const c = q.contact(Number(req.params.id));
   if (c) { q.remove(c.id); flash(res, `Deleted ${c.display_name}.`); }

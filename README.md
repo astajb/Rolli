@@ -3,7 +3,7 @@
 A dead-simple household rolodex. Keep everyone's mailing address in one place, then print a stack of envelopes or a mail-merge letter straight from your browser.
 
 - **Contacts** for one person, a couple, or a family or business, with title, first, middle and last name, and suffix for each person. Mobile, landline, fax and email.
-- **Proper envelope etiquette**: pick a marital status (married, widowed, divorced, never married) and Rolli suggests Mrs., Ms. or Miss. Couples can be written five ways: traditional ("Mr. and Mrs. Robert Lopez"), ultra formal ("Mr. Robert and Mrs. Kathy Lopez"), both first names, casual, or "The Lopez Family". Jr. and Esq. are placed correctly, and you can always write your own envelope line.
+- **Proper envelope etiquette**: pick a marital status (married, widowed, divorced, never married) and Rolli suggests Mrs., Ms. or Miss. Couples can be written five ways: traditional ("Mr. and Mrs. Robert Lopez"), ultra formal ("Mr. Robert and Mrs. Kathy Lopez"), both first names, casual, or "The Lopez Family". Jr. and Esq. are placed correctly, and you can always write your own envelope line. Switch a couple's style right on their card, and copy the name line or the whole address with one click.
 - **Tags** like Family or Holiday cards, used as one-tap filters.
 - **Import** from Google Contacts, Outlook, iPhone/Mac (vCard), or any spreadsheet saved as CSV. A preview shows new rows and possible duplicates before anything is saved.
 - **Envelopes**: #10, A7, A2 and A9, with an optional return address. Prints one envelope per page through the browser's print dialog, so any printer works, and **Save as PDF** gives you a PDF.
