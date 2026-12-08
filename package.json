@@ -1,0 +1,21 @@
+{
+  "name": "rolli",
+  "version": "0.1.0",
+  "description": "A dead-simple household rolodex that prints envelopes and mail-merge letters.",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0",
+    "express": "^4.21.2",
+    "multer": "^2.0.2"
+  }
+}

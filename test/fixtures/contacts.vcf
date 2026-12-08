@@ -1,0 +1,16 @@
+BEGIN:VCARD
+VERSION:3.0
+FN:Dominic Caruso
+N:Caruso;Dominic;;;
+EMAIL;TYPE=INTERNET:dom@example.com
+TEL;TYPE=CELL:(631) 555-0199
+ADR;TYPE=HOME:;;140 Ocean Avenue;Bohemia;NY;11716;USA
+BDAY:1990-07-02
+CATEGORIES:Friends,Holiday cards
+NOTE:Line one\nLine two
+END:VCARD
+BEGIN:VCARD
+VERSION:2.1
+N:Walsh;Ben
+TEL;CELL:(516) 555-0170
+END:VCARD

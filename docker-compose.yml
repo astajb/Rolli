@@ -1,0 +1,15 @@
+services:
+  rolli:
+    image: ghcr.io/astajb/rolli:latest
+    container_name: rolli
+    restart: unless-stopped
+    ports:
+      - "8893:3000"
+    environment:
+      # Time zone for "added" and "printed" dates.
+      - TZ=America/New_York
+    volumes:
+      - rolli-data:/data
+
+volumes:
+  rolli-data:

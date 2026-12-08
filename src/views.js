@@ -1,0 +1,513 @@
+const TZ = process.env.TZ || undefined;
+const V = Date.now().toString(36);
+
+const esc = (s) =>
+  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const json = (o) => JSON.stringify(o).replace(/</g, '\\u003c');
+
+const fmt = (opts) => (iso) => new Intl.DateTimeFormat('en-US', { timeZone: TZ, ...opts }).format(new Date(iso));
+const fmtDate = fmt({ month: 'short', day: 'numeric', year: 'numeric' });
+const fmtMonth = fmt({ month: 'short', year: 'numeric' });
+
+const ICON = {
+  search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>',
+  env: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="1.5"/><path d="m3 7 9 6 9-6"/></svg>',
+  letter: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h7M9 8h3"/></svg>',
+  logo: '<svg viewBox="0 0 28 28" aria-hidden="true"><rect x="4" y="8" width="20" height="14" rx="2"/><path d="M9 8V5h10v3M4 13h20"/></svg>',
+  prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>',
+};
+
+// One address block, as it prints on an envelope.
+function addressLines(c, { name = true } = {}) {
+  const cityLine = [c.city, [c.region, c.postal_code].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  return [
+    name ? c.envelope_name || c.display_name : null,
+    c.address_1, c.address_2, cityLine,
+    c.country ? c.country.toUpperCase() : null,
+  ].filter(Boolean);
+}
+const hasAddress = (c) => Boolean(c.address_1 && (c.city || c.postal_code));
+
+function layout({ title, user, body, page = '', head = '' }) {
+  return `<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>${esc(title ? `${title} · Rolli` : 'Rolli')}</title>
+<link rel="stylesheet" href="/style.css?v=${V}">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+${head}
+</head><body class="${esc(page)}">
+${body}
+<script src="/app.js?v=${V}" defer></script>
+</body></html>`;
+}
+
+function userChip(user, next = '') {
+  const n = next ? `?next=${encodeURIComponent(next)}` : '';
+  return user
+    ? `<a class="chip" href="/who${n}" title="Switch user">${esc(user.name)}</a>`
+    : `<a class="chip ghost" href="/who${n}">Pick your name</a>`;
+}
+
+function subHeader({ back = '/', backLabel = 'Back to contacts', title, sub = '', user, next, actions = '' }) {
+  return `<div class="subhead">
+    <div><a class="back" href="${esc(back)}">← ${esc(backLabel)}</a>
+      <h1>${esc(title)}</h1>${sub ? `<p class="muted">${sub}</p>` : ''}</div>
+    <div class="row">${actions}${userChip(user, next)}</div>
+  </div>`;
+}
+
+const flashBox = (flash) => (flash ? `<div class="flash ${esc(flash.kind || '')}" role="status">${esc(flash.text)}</div>` : '');
+
+// --- who --------------------------------------------------------------------------
+
+function who({ users, next }) {
+  const n = next ? `?next=${encodeURIComponent(next)}` : '';
+  return layout({
+    title: 'Who are you?',
+    page: 'narrow',
+    body: `<main class="wrap small">
+    <a class="brand" href="/">${ICON.logo}Rolli</a>
+    <h1>Who's here?</h1>
+    <p class="muted">Tap your name. No passwords. Rolli notes who adds and changes contacts.</p>
+    <div class="names">
+      ${users.map((u) => `
+        <form method="post" action="/who/${u.id}${n}">
+          <button class="name"><span class="av">${esc(u.name[0].toUpperCase())}</span>${esc(u.name)}</button>
+        </form>`).join('')}
+      <form method="post" action="/users${n}" class="name add">
+        <span class="av">+</span>
+        <label class="sr" for="newname">Your first name</label>
+        <input id="newname" name="name" placeholder="Add your first name" maxlength="40" autocomplete="off" required>
+        <button class="link">Add</button>
+      </form>
+    </div></main>`,
+  });
+}
+
+// --- home: list + detail ---------------------------------------------------------
+
+function home({ user, contacts, total, tags, search, tag, current, flash, selfUrl }) {
+  const letters = [];
+  const groups = [];
+  for (const c of contacts) {
+    const L = (c.sort_name[0] || '#').toUpperCase().replace(/[^A-Z]/, '#');
+    if (!groups.length || groups.at(-1).L !== L) { groups.push({ L, items: [] }); letters.push(L); }
+    groups.at(-1).items.push(c);
+  }
+  const keep = (extra) => {
+    const p = new URLSearchParams();
+    if (search) p.set('q', search);
+    if (tag) p.set('tag', tag);
+    for (const [k, v] of Object.entries(extra)) v === null ? p.delete(k) : p.set(k, v);
+    const s = p.toString();
+    return '/' + (s ? `?${s}` : '');
+  };
+  const rail = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((L) => letters.includes(L)
+    ? `<a href="#L-${L}">${L}</a>` : `<span aria-hidden="true">${L}</span>`).join('');
+
+  const list = groups.map((g) => `
+    <div class="group" id="L-${g.L}"><div class="lh">${g.L}</div>
+    ${g.items.map((c) => `
+      <div class="crow${current && current.id === c.id ? ' on' : ''}">
+        <label class="tick"><input type="checkbox" name="ids" value="${c.id}" form="sel" aria-label="Select ${esc(c.display_name)}"></label>
+        <a class="cname" href="${esc(keep({ c: c.id }))}">
+          <b>${esc(c.display_name)}</b>
+          <small>${esc([c.address_1, c.city].filter(Boolean).join(', ') || 'No address yet')}</small>
+        </a>
+      </div>`).join('')}
+    </div>`).join('');
+
+  const detail = current ? contactDetail(current, keep) : `
+    <div class="empty-detail">
+      ${total ? '<p>Pick a contact to see the details.</p>' : `<p><b>No contacts yet.</b></p><p>Add one, or import a CSV or vCard file from Google Contacts, Outlook or a spreadsheet.</p>
+      <p class="row center"><a class="btn" href="/c/new">+ Add contact</a><a class="btn ghost" href="/import">Import a file</a></p>`}
+    </div>`;
+
+  return layout({
+    title: current ? current.display_name : '',
+    page: `home${current ? ' has-detail' : ''}`,
+    body: `
+<header class="top">
+  <a class="brand" href="/">${ICON.logo}Rolli</a>
+  <form class="search" action="/" role="search">
+    ${ICON.search}
+    <label class="sr" for="q">Search contacts</label>
+    <input id="q" type="search" name="q" value="${esc(search)}" placeholder="Search name, street, town, tag…">
+    ${tag ? `<input type="hidden" name="tag" value="${esc(tag)}">` : ''}
+  </form>
+  <div class="row actions">
+    <a class="btn ghost" href="/import">Import</a>
+    <button class="btn ghost" form="sel" formaction="/envelopes" data-sel-label="Print envelopes" aria-label="Print envelopes">${ICON.env}<span>Print envelopes</span></button>
+    <button class="btn ghost" form="sel" formaction="/merge" data-sel-label="Mail merge" aria-label="Mail merge">${ICON.letter}<span>Mail merge</span></button>
+    <a class="btn" href="/c/new">+ Add contact</a>
+    ${userChip(user, selfUrl)}
+  </div>
+</header>
+<form id="sel" method="get" action="/envelopes">
+  ${search ? `<input type="hidden" name="q" value="${esc(search)}">` : ''}
+  ${tag ? `<input type="hidden" name="tag" value="${esc(tag)}">` : ''}
+</form>
+${flashBox(flash)}
+<div class="shell">
+  <nav class="rail" aria-label="Jump to letter">${rail}</nav>
+  <section class="list" aria-label="Contacts">
+    <div class="listbar">
+      <label class="tick all"><input type="checkbox" id="all" aria-label="Select all shown"></label>
+      <span class="muted" id="count" data-total="${contacts.length}">${contacts.length} of ${total} contacts</span>
+    </div>
+    ${tags.length ? `<div class="tagbar">
+      <a class="tag${!tag ? ' on' : ''}" href="${esc(keep({ tag: null, c: null }))}">All</a>
+      ${tags.map((t) => `<a class="tag${tag && tag.toLowerCase() === t.name.toLowerCase() ? ' on' : ''}" href="${esc(keep({ tag: t.name, c: null }))}">${esc(t.name)} <small>${t.n}</small></a>`).join('')}
+    </div>` : ''}
+    <div class="items">${list || `<p class="empty">${search || tag ? 'Nothing matches.' : 'No contacts yet.'}</p>`}
+      <p class="foot"><a href="/data">Backup &amp; data</a> · <a href="/export.csv">Export CSV</a></p></div>
+  </section>
+  <main class="detail">${detail}</main>
+</div>`,
+  });
+}
+
+function contactDetail(c, keep) {
+  const lines = addressLines(c);
+  const last = c.prints[0];
+  return `
+  <a class="back only-narrow" href="${esc(keep({ c: null }))}">← All contacts</a>
+  <div class="dhead">
+    <div>
+      <h1>${esc(c.display_name)}</h1>
+      <div class="chips">${c.tags.map((t) => `<a class="pill" href="/?tag=${encodeURIComponent(t)}">${esc(t)}</a>`).join('')}</div>
+    </div>
+    <div class="row">
+      <a class="btn ghost" href="/c/${c.id}/edit">Edit</a>
+      <a class="btn dark" href="/envelopes?ids=${c.id}">Print this envelope</a>
+    </div>
+  </div>
+  <div class="cards">
+    <div class="card wide">
+      <div><span class="label">Envelope address</span>
+      <div class="addr">${hasAddress(c) ? lines.map(esc).join('<br>') : `${esc(lines[0])}<br><span class="warn">No mailing address yet</span>`}</div></div>
+      <div class="muted small">${last ? `Last printed ${esc(fmtMonth(last.printed_at))}` : 'Never printed'}</div>
+    </div>
+    <div class="card">
+      ${[['Phone', c.phone], ['Email', c.email], ['Birthday', c.birthday], ['Greeting', c.greeting]].map(([k, v]) => `
+        <div class="kv"><span class="label">${k}</span><span>${v ? (k === 'Email' ? `<a href="mailto:${esc(v)}">${esc(v)}</a>` : k === 'Phone' ? `<a href="tel:${esc(v.replace(/[^\d+]/g, ''))}">${esc(v)}</a>` : esc(v)) : '<span class="muted">—</span>'}</span></div>`).join('')}
+    </div>
+    <div class="card">
+      <span class="label">Notes</span>
+      <p class="notes">${c.notes ? esc(c.notes) : '<span class="muted">No notes yet.</span>'}</p>
+    </div>
+    ${c.prints.length ? `<div class="card wide"><span class="label">Print log</span>
+      <ul class="log">${c.prints.map((p) => `<li>${esc(p.kind === 'letter' ? 'Letter' : 'Envelope')} · ${esc(fmtDate(p.printed_at))}${p.by ? ` · ${esc(p.by)}` : ''}</li>`).join('')}</ul></div>` : ''}
+  </div>
+  <p class="muted small">Added ${esc(fmtDate(c.created_at))}${c.created_by_name ? ` by ${esc(c.created_by_name)}` : ''}${c.updated_at !== c.created_at ? ` · changed ${esc(fmtDate(c.updated_at))}${c.updated_by_name ? ` by ${esc(c.updated_by_name)}` : ''}` : ''}</p>`;
+}
+
+// --- add / edit ---------------------------------------------------------------------
+
+function contactForm({ user, contact, allTags, error }) {
+  const c = contact || {};
+  const isNew = !c.id;
+  const f = (name, label, attrs = '', cls = '') => `
+    <label class="f ${cls}">${label}
+      <input name="${name}" value="${esc(c[name])}" ${attrs}>
+    </label>`;
+  return layout({
+    title: isNew ? 'New contact' : `Edit ${c.display_name}`,
+    page: 'page',
+    body: `<main class="wrap">
+    ${subHeader({ back: isNew ? '/' : `/?c=${c.id}`, title: isNew ? 'New contact' : 'Edit contact', user, next: isNew ? '/c/new' : `/c/${c.id}/edit` })}
+    ${error ? `<div class="flash bad" role="alert">${esc(error)}</div>` : ''}
+    <form method="post" action="${isNew ? '/c' : `/c/${c.id}`}" class="formcard" id="cform">
+      ${f('display_name', 'Display name', 'required maxlength="120" autocomplete="off" placeholder="Kate &amp; Tom Delaney"', 'span2')}
+      ${f('envelope_name', 'Envelope name line', 'maxlength="120" autocomplete="off" placeholder="Same as display name"', 'span2')}
+      ${f('address_1', 'Street address', 'maxlength="160" autocomplete="off"', 'span2')}
+      ${f('address_2', 'Apt, suite, unit (optional)', 'maxlength="160" autocomplete="off"', 'span2')}
+      ${f('city', 'City', 'maxlength="80"')}
+      ${f('region', 'State / region', 'maxlength="80"')}
+      ${f('postal_code', 'ZIP / postal code', 'maxlength="20"')}
+      ${f('country', 'Country (blank = US)', 'maxlength="60" list="countries"')}
+      ${f('phone', 'Phone', 'maxlength="40" type="tel"')}
+      ${f('email', 'Email', 'maxlength="120" type="email"')}
+      ${f('birthday', 'Birthday', 'maxlength="40" placeholder="Oct 9"')}
+      ${f('greeting', 'Greeting (Dear …)', 'maxlength="80" placeholder="Kate &amp; Tom"')}
+      <label class="f span4">Tags <span class="hint">separate with commas</span>
+        <input name="tags" id="tags" value="${esc((c.tags || []).join(', '))}" maxlength="400" autocomplete="off" placeholder="Family, Holiday cards">
+      </label>
+      ${allTags.length ? `<div class="span4 chips" id="tagpick">${allTags.map((t) => `<button type="button" class="pill" data-tag="${esc(t.name)}">+ ${esc(t.name)}</button>`).join('')}</div>` : ''}
+      <label class="f span4">Notes
+        <textarea name="notes" rows="3" maxlength="2000">${esc(c.notes)}</textarea>
+      </label>
+      <div class="span4 row end">
+        ${isNew ? '' : `<button class="link red" form="delform">Delete contact</button><span class="grow"></span>`}
+        <a class="btn ghost" href="${isNew ? '/' : `/?c=${c.id}`}">Cancel</a>
+        <button class="btn">Save contact</button>
+      </div>
+    </form>
+    ${isNew ? '' : `<form id="delform" method="post" action="/c/${c.id}/delete" data-confirm="Delete ${esc(c.display_name)}? This can't be undone."></form>`}
+    <datalist id="countries"><option value="Canada"><option value="Italy"><option value="Ireland"><option value="United Kingdom"><option value="Mexico"><option value="Germany"></datalist>
+    <p class="muted small">The envelope line and greeting fill themselves in from the display name if you leave them blank.</p>
+    </main>`,
+  });
+}
+
+// --- envelopes ---------------------------------------------------------------------
+
+const SIZES = {
+  '10': { label: '#10 business (9.5 × 4.125 in)', w: 9.5, h: 4.125, to: { x: 4.1, y: 1.85 } },
+  a7: { label: 'A7 card (7.25 × 5.25 in)', w: 7.25, h: 5.25, to: { x: 2.7, y: 2.4 } },
+  a2: { label: 'A2 card (5.75 × 4.375 in)', w: 5.75, h: 4.375, to: { x: 2.0, y: 1.95 } },
+  a9: { label: 'A9 card (8.75 × 5.75 in)', w: 8.75, h: 5.75, to: { x: 3.4, y: 2.6 } },
+};
+const FONTS = {
+  serif: { label: 'Classic serif', css: 'Georgia, "Times New Roman", serif' },
+  sans: { label: 'Clean sans', css: '"Helvetica Neue", Arial, sans-serif' },
+  script: { label: 'Script (holiday)', css: '"Snell Roundhand", "Segoe Script", "Brush Script MT", cursive' },
+};
+
+function selectionBits(sel) {
+  const hidden = sel.ids.length
+    ? sel.ids.map((id) => `<input type="hidden" name="ids" value="${id}">`).join('')
+    : `${sel.tag ? `<input type="hidden" name="tag" value="${esc(sel.tag)}">` : ''}${sel.search ? `<input type="hidden" name="q" value="${esc(sel.search)}">` : ''}`;
+  const qs = new URLSearchParams();
+  sel.ids.forEach((id) => qs.append('ids', id));
+  if (!sel.ids.length && sel.tag) qs.set('tag', sel.tag);
+  if (!sel.ids.length && sel.search) qs.set('q', sel.search);
+  return { hidden, qs: qs.toString() };
+}
+
+function envelopes({ user, contacts, missing, sel, size, font, showReturn, returnAddress, selfUrl }) {
+  const S = SIZES[size] || SIZES['10'];
+  const F = FONTS[font] || FONTS.serif;
+  const { hidden } = selectionBits(sel);
+  const ret = returnAddress.split('\n').map((l) => l.trim()).filter(Boolean);
+  const env = (c, i) => `
+    <section class="envelope" aria-label="Envelope ${i + 1} of ${contacts.length}">
+      ${showReturn && ret.length ? `<div class="ret">${ret.map(esc).join('<br>')}</div>` : ''}
+      <div class="stamp" aria-hidden="true">Stamp</div>
+      <div class="to">${addressLines(c).map(esc).join('<br>')}</div>
+    </section>`;
+  const pageCss = `<style>
+    @page{size:${S.w}in ${S.h}in;margin:0}
+    .envelope{width:${S.w}in;height:${S.h}in;font-family:${F.css}}
+    .envelope .to{left:${S.to.x}in;top:${S.to.y}in;max-width:${(S.w - S.to.x - 0.3).toFixed(2)}in}
+  </style>`;
+  return layout({
+    title: 'Print envelopes',
+    page: 'tool',
+    head: pageCss,
+    body: `<div class="toolshell">
+  <aside class="side no-print">
+    ${subHeader({ title: 'Print envelopes', sub: `${contacts.length} envelope${contacts.length === 1 ? '' : 's'}${sel.tag ? ` · ${esc(sel.tag)}` : ''}`, user, next: selfUrl })}
+    <form method="get" action="/envelopes" class="stack" data-autosubmit>
+      ${hidden}
+      <label class="f">Envelope size
+        <select name="size">${Object.entries(SIZES).map(([k, v]) => `<option value="${k}"${k === size ? ' selected' : ''}>${esc(v.label)}</option>`).join('')}</select>
+      </label>
+      <label class="f">Font
+        <select name="font">${Object.entries(FONTS).map(([k, v]) => `<option value="${k}"${k === font ? ' selected' : ''}>${esc(v.label)}</option>`).join('')}</select>
+      </label>
+      <input type="hidden" name="ret" value="0">
+      <label class="check"><input type="checkbox" name="ret" value="1"${showReturn ? ' checked' : ''}> Print return address</label>
+      <noscript><button class="btn ghost">Update preview</button></noscript>
+    </form>
+    <form method="post" action="/settings/return" class="stack">
+      <input type="hidden" name="next" value="${esc(selfUrl)}">
+      <label class="f">Return address
+        <textarea name="return_address" rows="3" maxlength="300" placeholder="Your names&#10;Street&#10;Town, ST ZIP">${esc(returnAddress)}</textarea>
+      </label>
+      <button class="btn ghost small">Save return address</button>
+    </form>
+    ${missing.length ? `<div class="flash bad">Left out, no mailing address: ${missing.map((m) => `<a href="/c/${m.id}/edit">${esc(m.display_name)}</a>`).join(', ')}</div>` : ''}
+    <div class="stack bottom">
+      <button class="btn big" data-print="envelope" data-ids="${contacts.map((c) => c.id).join(',')}"${contacts.length ? '' : ' disabled'}>Print ${contacts.length} envelope${contacts.length === 1 ? '' : 's'}</button>
+      <button class="btn ghost" data-print="test"${contacts.length ? '' : ' disabled'}>Print a test on plain paper</button>
+      <p class="muted small">Pick <b>Save as PDF</b> as the printer to get a PDF instead. In the print dialog, set margins to <b>None</b> and scale to <b>100%</b>. Feed envelopes the way your printer's envelope icon shows.</p>
+    </div>
+  </aside>
+  <main class="preview">
+    <p class="muted no-print">${contacts.length ? 'Preview' : 'Nothing to print. Go back and tick some contacts, or pick a tag.'}</p>
+    <div class="envelopes">${contacts.map(env).join('')}</div>
+  </main>
+</div>`,
+  });
+}
+
+// --- mail merge -----------------------------------------------------------------------
+
+const MERGE_FIELDS = [
+  ['greeting', 'Greeting'], ['envelope_name', 'Envelope name'], ['display_name', 'Display name'],
+  ['address', 'Address block'], ['street', 'Street'], ['city', 'City'], ['state', 'State'],
+  ['zip', 'ZIP'], ['today', "Today's date"],
+];
+
+function merge({ user, contacts, sel, templates, template, selfUrl, flash }) {
+  const { hidden, qs } = selectionBits(sel);
+  const data = contacts.map((c) => ({
+    id: c.id, greeting: c.greeting, envelope_name: c.envelope_name || c.display_name, display_name: c.display_name,
+    address: addressLines(c).join('\n'), street: [c.address_1, c.address_2].filter(Boolean).join(', '),
+    city: c.city, state: c.region, zip: c.postal_code, country: c.country,
+  }));
+  return layout({
+    title: 'Mail merge',
+    page: 'tool merge',
+    head: '<style>@page{size:letter;margin:1in}</style>',
+    body: `<div class="toolshell">
+  <aside class="side no-print">
+    ${subHeader({ title: 'Mail merge letter', sub: `${contacts.length} contact${contacts.length === 1 ? '' : 's'}${sel.tag ? ` · ${esc(sel.tag)}` : ''}`, user, next: selfUrl })}
+    ${flashBox(flash)}
+    <form method="get" action="/merge" class="stack" data-autosubmit>
+      ${hidden}
+      <label class="f">Template
+        <select name="t">${templates.map((t) => `<option value="${t.id}"${template && t.id === template.id ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
+      </label>
+    </form>
+    <div class="stack">
+      <span class="label">Insert a field</span>
+      <div class="chips">${MERGE_FIELDS.map(([k, l]) => `<button type="button" class="pill" data-field="${k}">${esc(l)}</button>`).join('')}</div>
+    </div>
+    <div class="stack bottom">
+      <button class="btn big" data-print="letter" data-ids="${contacts.map((c) => c.id).join(',')}"${contacts.length ? '' : ' disabled'}>Print ${contacts.length} letter${contacts.length === 1 ? '' : 's'}</button>
+      <button class="btn ghost dark-line" data-print="pdf" data-ids="${contacts.map((c) => c.id).join(',')}"${contacts.length ? '' : ' disabled'}>Save as one PDF</button>
+      <a class="btn ghost" href="/merge.csv?${esc(qs)}">Download CSV for Word mail merge</a>
+      <p class="muted small">For a PDF, pick <b>Save as PDF</b> as the printer. Every letter is its own page.</p>
+    </div>
+  </aside>
+  <main class="mergemain">
+    <form method="post" action="/templates${template ? `/${template.id}` : ''}" class="editor no-print" id="tform">
+      <input type="hidden" name="next" value="${esc(selfUrl)}">
+      <div class="row">
+        <label class="sr" for="tname">Template name</label>
+        <input id="tname" name="name" class="tname" value="${esc(template ? template.name : 'New letter')}" maxlength="80">
+        <button class="btn ghost small" name="as" value="save">Save</button>
+        <button class="btn ghost small" name="as" value="new">Save as new</button>
+      </div>
+      <label class="sr" for="body">Letter text</label>
+      <textarea id="body" name="body" maxlength="20000">${esc(template ? template.body : '')}</textarea>
+      <p class="muted small">Words in braces, like {greeting}, are filled in for each contact.</p>
+    </form>
+    <div class="letterwrap">
+      <div class="row no-print between"><span class="label" id="lpos">Preview</span>
+        <span class="row"><button type="button" class="iconbtn" data-step="-1" aria-label="Previous letter">${ICON.prev}</button><button type="button" class="iconbtn flip" data-step="1" aria-label="Next letter">${ICON.prev}</button></span></div>
+      <div id="letters" class="letters"></div>
+    </div>
+  </main>
+</div>
+<script type="application/json" id="mergedata">${json({ contacts: data })}</script>`,
+  });
+}
+
+// --- import ---------------------------------------------------------------------------
+
+function importPage({ user, error }) {
+  return layout({
+    title: 'Import contacts',
+    page: 'page',
+    body: `<main class="wrap">
+    ${subHeader({ title: 'Import contacts', sub: 'From Google Contacts, Outlook, iPhone, or any spreadsheet saved as CSV.', user, next: '/import' })}
+    ${error ? `<div class="flash bad" role="alert">${esc(error)}</div>` : ''}
+    <form method="post" action="/import" enctype="multipart/form-data" class="formcard drop" id="importform">
+      <label class="dropzone span4">
+        <input type="file" name="file" accept=".csv,.vcf,.txt,text/csv,text/vcard" required>
+        <b>Choose a .csv or .vcf file</b>
+        <span class="muted">or drag it here</span>
+      </label>
+      <div class="span4 row end"><button class="btn">Read file</button></div>
+    </form>
+    <div class="help">
+      <h2>Where to get the file</h2>
+      <ul>
+        <li><b>Google Contacts:</b> contacts.google.com → Export → Google CSV.</li>
+        <li><b>Outlook:</b> People → Manage contacts → Export contacts.</li>
+        <li><b>iPhone / Mac:</b> select contacts in Contacts on a Mac or iCloud.com → Export vCard.</li>
+        <li><b>Excel or Google Sheets:</b> save as CSV. Put column names in the first row: Name, Address, City, State, ZIP. Optional: Envelope name, Greeting, Phone, Email, Birthday, Notes, Tags.</li>
+      </ul>
+      <p class="muted">Nothing is saved until you check the preview and press Import.</p>
+    </div>
+    </main>`,
+  });
+}
+
+function importPreview({ user, imp, existingTags }) {
+  const rows = imp.payload.rows;
+  const n = (s) => rows.filter((r) => r.status === s).length;
+  const actions = (r) => {
+    if (r.status === 'skip') return '<span class="muted">Skipped · no name</span>';
+    const opts = r.status === 'new'
+      ? [['add', 'Add'], ['skip', 'Skip']]
+      : [...(r.matchId ? [['merge', `Merge into ${r.reason.replace(/^Same as /, '')}${r.fills.length ? ` · adds ${r.fills.map((f) => f.replace(/_/g, ' ').replace('address 1', 'address')).slice(0, 2).join(', ')}` : ''}`]] : []),
+        ['skip', r.reason + ' · skip'], ['add', 'Add as new anyway']];
+    return `<select name="a${r.i}" aria-label="What to do with ${esc(r.contact.display_name)}" data-act>${opts.map(([v, l]) => `<option value="${v}"${v === r.action ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  };
+  const willAdd = rows.filter((r) => r.action === 'add' || r.action === 'merge').length;
+  return layout({
+    title: 'Import preview',
+    page: 'page wide',
+    body: `<main class="wrap">
+    <form method="post" action="/import/${imp.id}">
+    ${subHeader({ back: '/import', backLabel: 'Choose another file', title: 'Import preview', sub: `${esc(imp.filename)} · ${rows.length} row${rows.length === 1 ? '' : 's'} read · nothing saved yet`, user, next: `/import/${imp.id}`,
+      actions: `<button class="btn" id="importbtn"${willAdd ? '' : ' disabled'}>Import ${willAdd} contact${willAdd === 1 ? '' : 's'}</button>` })}
+    <div class="row flexwrap gap">
+      <span class="pill good">${n('new')} new</span>
+      <span class="pill warnp">${n('duplicate')} possible duplicate${n('duplicate') === 1 ? '' : 's'}</span>
+      <span class="pill">${n('skip')} skipped · no name</span>
+      <label class="row grow end small">Also tag everything imported as
+        <input name="tag_all" list="taglist" maxlength="40" placeholder="No tag" class="mini">
+        <datalist id="taglist">${existingTags.map((t) => `<option value="${esc(t.name)}">`).join('')}</datalist>
+      </label>
+    </div>
+    ${imp.payload.matched && imp.payload.matched.length ? `<details class="muted small"><summary>Columns Rolli used</summary><p>${imp.payload.matched.map(esc).join(' · ')}</p></details>` : ''}
+    <div class="tablebox"><table class="itable">
+      <thead><tr><th>Name</th><th>Envelope address</th><th>Phone / email</th><th>Tags</th><th>What to do</th></tr></thead>
+      <tbody>${rows.map((r) => {
+        const c = r.contact;
+        const a = addressLines(c, { name: false });
+        return `<tr class="${r.status}">
+          <td><b>${esc(c.display_name) || '<span class="muted">(no name)</span>'}</b>${c.envelope_name && c.envelope_name !== c.display_name ? `<br><small class="muted">${esc(c.envelope_name)}</small>` : ''}</td>
+          <td>${a.length ? a.map(esc).join('<br>') : '<span class="warn">No address</span>'}</td>
+          <td>${[c.phone, c.email].filter(Boolean).map(esc).join('<br>') || '<span class="muted">—</span>'}</td>
+          <td>${c.tags.map(esc).join(', ') || '<span class="muted">—</span>'}</td>
+          <td>${actions(r)}</td></tr>`;
+      }).join('')}</tbody>
+    </table></div>
+    </form></main>`,
+  });
+}
+
+// --- data -----------------------------------------------------------------------------
+
+function dataPage({ user, count, flash }) {
+  return layout({
+    title: 'Backup & data',
+    page: 'page',
+    body: `<main class="wrap">
+    ${subHeader({ title: 'Backup & data', sub: `${count} contact${count === 1 ? '' : 's'}`, user, next: '/data' })}
+    ${flashBox(flash)}
+    <div class="formcard">
+      <div class="span4"><h2>Download</h2>
+        <p class="row flexwrap gap"><a class="btn" href="/data/backup">Full backup (.db)</a><a class="btn ghost" href="/export.csv">All contacts as CSV</a><a class="btn ghost" href="/export.vcf">All contacts as vCard</a></p></div>
+      <form class="span4" method="post" action="/data/restore" enctype="multipart/form-data" data-confirm="Restore replaces every contact with the ones in the backup. A safety copy is kept first. Go ahead?">
+        <h2>Restore</h2>
+        <p class="muted">Replaces everything with a Rolli backup file.</p>
+        <p class="row flexwrap gap"><input type="file" name="file" accept=".db" required><button class="btn ghost">Restore</button></p>
+      </form>
+      <form class="span4" method="post" action="/data/purge" data-confirm="Delete every contact? A safety copy is kept first.">
+        <h2>Purge</h2>
+        <p class="muted">Deletes all contacts, tags and the print log. Names, templates and your return address stay.</p>
+        <p><button class="link red">Delete all contacts</button></p>
+      </form>
+    </div></main>`,
+  });
+}
+
+const notFound = ({ user }) => layout({
+  title: 'Not found', page: 'page',
+  body: `<main class="wrap">${subHeader({ title: 'Not found', sub: 'That contact may have been deleted.', user })}</main>`,
+});
+
+module.exports = {
+  esc, who, home, contactForm, envelopes, merge, importPage, importPreview, dataPage, notFound,
+  addressLines, hasAddress, SIZES, FONTS,
+};
