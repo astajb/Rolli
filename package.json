@@ -1,6 +1,6 @@
 {
   "name": "rolli",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "A dead-simple household rolodex that prints envelopes and mail-merge letters.",
   "main": "src/server.js",
   "type": "commonjs",

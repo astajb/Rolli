@@ -231,3 +231,18 @@ test('v0.2: map data, rolodex, card sent, dark mode', async () => {
     assert.equal((await req('GET', f)).status, 200, f);
   }
 });
+
+test('v0.4.1: two surnames in a hand-written line stay two surnames; old display names are rebuilt', async () => {
+  const { q } = require('../src/db');
+  const id = q.create({ kind: 'couple', p1_first: 'Albert', p2_first: 'Abby', envelope_custom: '1', envelope_name: 'Mr. Albert Mazliah & Ms. Abby LeCleir', address_1: '777 NW 2nd Ave', city: 'Miami', region: 'FL', postal_code: '33136' }, [], null);
+  let c = q.contact(id);
+  assert.equal(c.p1_last, 'Mazliah');
+  assert.equal(c.p2_last, 'LeCleir');
+  assert.equal(c.p1_title, 'Mr.');
+  assert.equal(c.p2_title, 'Ms.');
+  assert.equal(c.display_name, 'Albert Mazliah & Abby LeCleir');
+  assert.equal(q.setStyle(id, 'formal', null).envelope_name, 'Mr. Albert Mazliah and Ms. Abby LeCleir');
+  assert.equal(q.setStyle(id, 'casual', null).envelope_name, 'Albert Mazliah and Abby LeCleir');
+  assert.equal(q.setStyle(id, 'family', null).envelope_name, 'The Mazliah and LeCleir Family');
+  assert.equal(q.setStyle(id, 'own', null).envelope_name, 'Mr. Albert Mazliah & Ms. Abby LeCleir');
+});

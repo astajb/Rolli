@@ -131,12 +131,33 @@ function sortName(c) {
 
 // A contact whose name parts have no last name, but whose hand-written envelope line does
 // ("Mr. & Mrs. Aaron Schiavoni"): take the last name, and Mr./Mrs. for a couple, from that line.
-function fillFromEnvelope(out, env) {
+function fillFromEnvelope(out, env, { force = false } = {}) {
   const line = String(env || '').trim();
-  if (!line || out.kind === 'family' || out.p1_last || out.p2_last) return;
+  if (!line || out.kind === 'family') return;
+  if (!force && (out.p1_last || out.p2_last)) return;
   const fam = line.match(/^the\s+(.+?)\s+family$/i);
+  if (fam) { out.p1_last = fam[1]; if (out.kind === 'couple') out.p2_last = fam[1]; return; }
+
+  // Two people written out in full: "Mr. Albert Mazliah & Ms. Abby LeCleir". Each keeps their own name.
+  const halves = line.split(/\s+(?:&|and)\s+/i);
+  if (out.kind === 'couple' && halves.length === 2) {
+    const a = N.split(halves[0]);
+    const b = N.split(halves[1]);
+    if (a.kind === 'person' && b.kind === 'person' && a.p1_last && b.p1_last && a.p1_first && b.p1_first) {
+      for (const half of [a, b]) {
+        const n = [1, 2].find((k) => out[`p${k}_first`] && out[`p${k}_first`].toLowerCase() === half.p1_first.toLowerCase());
+        if (!n) continue;
+        out[`p${n}_last`] = half.p1_last;
+        if (half.p1_title && !out[`p${n}_title`]) out[`p${n}_title`] = half.p1_title;
+        if (half.p1_suffix && !out[`p${n}_suffix`]) out[`p${n}_suffix`] = half.p1_suffix;
+      }
+      if (out.p1_last || out.p2_last) return;
+    }
+  }
+  if (force) return; // a repair only fixes the two-surname case
+  // One shared last name: "Mr. & Mrs. Aaron Schiavoni".
   const words = line.replace(/,?\s+(jr\.?|sr\.?|ii|iii|iv|esq\.?)$/i, '').split(/\s+/);
-  const last = fam ? fam[1] : words.length > 1 ? words[words.length - 1].replace(/[^\p{L}'-]/gu, '') : '';
+  const last = words.length > 1 ? words[words.length - 1].replace(/[^\p{L}'-]/gu, '') : '';
   if (!last || /^(mr|mrs|ms|miss|dr)$/i.test(last)) return;
   out.p1_last = last;
   if (out.kind === 'couple') {
@@ -449,12 +470,24 @@ const q = {
   birthdays: () => st.allBirthdays.all(),
 };
 
-// Name parts with no last name but a hand-written envelope line that has one (contacts from v0.2).
+// Repairs for contacts from older versions. Each runs on start and only touches rows that need it.
 {
-  const rows = db.prepare(`SELECT * FROM contacts WHERE kind != 'family' AND p1_last = '' AND p2_last = '' AND envelope_custom = 1`).all();
-  for (const r of rows) {
+  const save = (r, c) => st.update.run({ ...c, id: r.id, sort_name: sortName(c), by: r.updated_by, at: r.updated_at });
+  // 1. No last name in the parts, but the hand-written envelope line has one.
+  for (const r of db.prepare(`SELECT * FROM contacts WHERE kind != 'family' AND p1_last = '' AND p2_last = '' AND envelope_custom = 1`).all()) {
     const c = withDefaults({ ...r });
-    if (c.p1_last) st.update.run({ ...c, id: r.id, sort_name: sortName(c), by: r.updated_by, at: r.updated_at });
+    if (c.p1_last) save(r, c);
+  }
+  // 2. v0.4.0 gave both people the same last name even when the line named two ("... Mazliah & Ms. Abby LeCleir").
+  for (const r of db.prepare(`SELECT * FROM contacts WHERE kind = 'couple' AND envelope_own != '' AND p1_last = p2_last`).all()) {
+    const fixed = { ...r };
+    fillFromEnvelope(fixed, r.envelope_own, { force: true });
+    if (fixed.p1_last !== r.p1_last || fixed.p2_last !== r.p2_last) save(r, withDefaults({ ...fixed, envelope_custom: r.envelope_custom, greeting_custom: r.greeting_custom }));
+  }
+  // 3. Display names carried over from v0.2 ("Mrs. Rosalie Hines") are rebuilt from the name parts.
+  for (const r of db.prepare(`SELECT * FROM contacts WHERE kind != 'family'`).all()) {
+    const want = N.display(r);
+    if (want && want !== r.display_name) save(r, withDefaults({ ...r }));
   }
 }
 
